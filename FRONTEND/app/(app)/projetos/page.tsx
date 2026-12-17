@@ -4,6 +4,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { clientService, projectService, quoteService } from '@/services/api';
 import type { Client, Project, ProjectExpense, Quote } from '@/types';
 import { ProjectStatus, QuoteStatus } from '@/types';
+import { useAuth } from '@/hooks/use-auth';
+import { StatCard } from '@/components/ui/stat-card';
+import { ProgressBar } from '@/components/ui/progress';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,7 +20,7 @@ import { toast } from '@/hooks/use-toast';
 import {
   FolderKanban, CheckSquare, Clock, AlertTriangle,
   RefreshCw, Search, X, User, Calendar, Tag, Plus, ArrowRight,
-  TrendingDown, BarChart3, Wallet, Pencil,
+  TrendingDown, BarChart3, Wallet, Pencil, Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -47,48 +50,7 @@ type ProjectReport = Project & {
   projectExpenses?: ProjectExpense[];
 };
 
-// ─── StatCard ─────────────────────────────────────────────────────────────────
-
-function StatCard({ label, value, icon: Icon, variant = 'default' }: {
-  label: string; value: string; icon: React.ElementType;
-  variant?: 'default' | 'success' | 'warning' | 'danger' | 'info';
-}) {
-  const iconClass = {
-    default: 'bg-primary/10 text-primary',
-    success: 'bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400',
-    warning: 'bg-yellow-100 text-yellow-600 dark:bg-yellow-900/30 dark:text-yellow-400',
-    danger:  'bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400',
-    info:    'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400',
-  }[variant];
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{label}</p>
-            <p className="mt-1 text-lg font-bold">{value}</p>
-          </div>
-          <div className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', iconClass)}>
-            <Icon className="h-4 w-4" />
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-// ─── Barra de progresso ───────────────────────────────────────────────────────
-
-function ProgressBar({ value, color = 'bg-primary' }: { value: number; color?: string }) {
-  return (
-    <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-      <div
-        className={cn('h-full rounded-full transition-all', color)}
-        style={{ width: `${Math.min(Math.max(value, 0), 100)}%` }}
-      />
-    </div>
-  );
-}
+// StatCard e ProgressBar importados de @/components/ui — reutilizáveis
 
 // ─── Modal de resumo do projeto ───────────────────────────────────────────────
 
@@ -248,10 +210,51 @@ function ProjectSummaryModal({ project, clientName, onClose }: {
   );
 }
 
+// ─── Modal de exclusão ────────────────────────────────────────────────────────
+
+function ProjectDeleteModal({ project, onClose, onSaved }: {
+  project: Project | null; onClose: () => void; onSaved: () => Promise<void>;
+}) {
+  const [loading, setLoading] = useState(false);
+
+  const confirm = async () => {
+    if (!project) return;
+    setLoading(true);
+    try {
+      await projectService.delete(project.id);
+      await onSaved();
+      onClose();
+      toast({ title: 'Projeto excluído com sucesso!', variant: 'success' });
+    } catch (error) {
+      toast({ title: 'Erro ao excluir projeto', description: safeError(error), variant: 'destructive' });
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <Dialog open={!!project} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Excluir projeto</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground py-2">
+          Deseja excluir permanentemente o projeto <strong>{project?.name}</strong>?
+          Tarefas, despesas e anotações do projeto também serão removidas.
+        </p>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose} disabled={loading}>Cancelar</Button>
+          <Button variant="destructive" onClick={() => void confirm()} disabled={loading}>
+            {loading ? 'Excluindo...' : 'Excluir'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ─── Card de projeto ──────────────────────────────────────────────────────────
 
-function ProjectCard({ project, clientName, onSummary, onEdit }: {
-  project: Project; clientName: string; onSummary: () => void; onEdit: () => void;
+function ProjectCard({ project, clientName, onSummary, onEdit, onDelete }: {
+  project: Project; clientName: string; onSummary: () => void; onEdit?: () => void; onDelete?: () => void;
 }) {
   const progress = project.progress > 0 || !project.tasks?.length
     ? project.progress ?? 0
@@ -335,9 +338,22 @@ function ProjectCard({ project, clientName, onSummary, onEdit }: {
             <BarChart3 className="mr-2 h-3.5 w-3.5" />
             Ver resumo
           </Button>
-          <Button variant="outline" size="icon" onClick={onEdit} title="Editar projeto" aria-label="Editar projeto">
-            <Pencil className="h-4 w-4" />
-          </Button>
+          {onEdit && (
+            <Button variant="outline" size="icon" onClick={onEdit} title="Editar projeto" aria-label="Editar projeto">
+              <Pencil className="h-4 w-4" />
+            </Button>
+          )}
+          {onDelete && (
+            <Button
+              variant="outline" size="icon"
+              className="text-destructive hover:bg-destructive hover:text-destructive-foreground"
+              onClick={onDelete}
+              title="Excluir projeto"
+              aria-label="Excluir projeto"
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          )}
         </div>
       </CardContent>
     </Card>
@@ -587,6 +603,7 @@ function ProjectCreateModal({ open, project, initialSource, clients, quotes, onC
 // ─── Página ───────────────────────────────────────────────────────────────────
 
 export default function ProjetosPage() {
+  const { isPrestador } = useAuth();
   const [projects, setProjects] = useState<Project[]>([]);
   const [clients,  setClients]  = useState<Client[]>([]);
   const [quotes,   setQuotes]   = useState<Quote[]>([]);
@@ -594,6 +611,7 @@ export default function ProjetosPage() {
   const [query,    setQuery]    = useState('');
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createSource, setCreateSource] = useState<ProjectSource>('manual');
 
@@ -640,13 +658,20 @@ export default function ProjetosPage() {
         clientName={selectedProject ? (clientNameById.get(selectedProject.clientId) ?? 'Cliente não encontrado') : ''}
         onClose={() => setSelectedProject(null)}
       />
-      <ProjectCreateModal
-        open={createOpen || !!editingProject}
-        project={editingProject}
-        initialSource={createSource}
-        clients={clients}
-        quotes={availableQuotes}
-        onClose={() => { setCreateOpen(false); setEditingProject(null); }}
+      {isPrestador && (
+        <ProjectCreateModal
+          open={createOpen || !!editingProject}
+          project={editingProject}
+          initialSource={createSource}
+          clients={clients}
+          quotes={availableQuotes}
+          onClose={() => { setCreateOpen(false); setEditingProject(null); }}
+          onSaved={load}
+        />
+      )}
+      <ProjectDeleteModal
+        project={deletingProject}
+        onClose={() => setDeletingProject(null)}
         onSaved={load}
       />
 
@@ -655,19 +680,32 @@ export default function ProjetosPage() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold">Projetos</h1>
-            <p className="text-sm text-muted-foreground">Projetos gerados a partir de orçamentos aprovados</p>
+            <p className="text-sm text-muted-foreground">
+              {isPrestador
+                ? 'Projetos gerados a partir de orçamentos aprovados'
+                : 'Acompanhe o andamento dos seus projetos'}
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={load} disabled={loading}>
               <RefreshCw className={cn('mr-2 h-4 w-4', loading && 'animate-spin')} />
               Atualizar
             </Button>
-            <Button variant="outline" size="sm" onClick={() => { setCreateSource('quote'); setCreateOpen(true); }} disabled={!availableQuotes.length} title={!availableQuotes.length ? 'Não há orçamentos aprovados disponíveis' : undefined}>
-              <ArrowRight className="mr-2 h-4 w-4" /> De orçamento
-            </Button>
-            <Button size="sm" onClick={() => { setCreateSource('manual'); setCreateOpen(true); }}>
-              <Plus className="mr-2 h-4 w-4" /> Novo projeto
-            </Button>
+            {isPrestador && (
+              <>
+                <Button
+                  variant="outline" size="sm"
+                  onClick={() => { setCreateSource('quote'); setCreateOpen(true); }}
+                  disabled={!availableQuotes.length}
+                  title={!availableQuotes.length ? 'Não há orçamentos aprovados disponíveis' : undefined}
+                >
+                  <ArrowRight className="mr-2 h-4 w-4" /> De orçamento
+                </Button>
+                <Button size="sm" onClick={() => { setCreateSource('manual'); setCreateOpen(true); }}>
+                  <Plus className="mr-2 h-4 w-4" /> Novo projeto
+                </Button>
+              </>
+            )}
           </div>
         </div>
 
@@ -755,7 +793,8 @@ export default function ProjetosPage() {
                   project={project}
                   clientName={clientNameById.get(project.clientId) ?? 'Cliente não encontrado'}
                   onSummary={() => setSelectedProject(project)}
-                  onEdit={() => setEditingProject(project)}
+                  onEdit={isPrestador ? () => setEditingProject(project) : undefined}
+                  onDelete={isPrestador ? () => setDeletingProject(project) : undefined}
                 />
               ))}
             </div>

@@ -97,6 +97,30 @@ export const authService = {
   getToken,
 };
 
+/** Convite de primeiro acesso — rotas públicas (sem autenticação necessária) */
+export const inviteService = {
+  /** PRESTADOR: gera/renova o link de convite de um cliente */
+  generate: async (clientId: string) =>
+    (await api.post(`/clients/${clientId}/generate-invite`)).data,
+
+  /** Rota pública: valida token e retorna dados de boas-vindas */
+  validate: async (token: string) =>
+    (await api.get('/auth/validate-invite', { params: { token } })).data,
+
+  /** Rota pública: define senha e ativa a conta, retorna JWT */
+  activate: async (token: string, password: string, confirmPassword: string) => {
+    const { data } = await api.post('/auth/activate-account', { token, password, confirmPassword });
+    if (data.token) persistSession(data.token, data.user);
+    return data;
+  },
+};
+
+/** Portal do CLIENTE */
+export const portalService = {
+  /** Retorna o cartão de visita digital do prestador contratado */
+  getProvider: async () => (await api.get('/auth/portal/provider')).data,
+};
+
 export const clientService = {
   getAll:  async ()                      => (await api.get('/clients')).data,
   create:  async (data: unknown)         => (await api.post('/clients', data)).data,
@@ -181,6 +205,20 @@ export const workOrderService = {
   create:  async (data: unknown)             => (await api.post('/work-orders', data)).data,
   update:  async (id: string, data: unknown) => (await api.put(`/work-orders/${id}`, data)).data,
   delete:  async (id: string)               => (await api.delete(`/work-orders/${id}`)).data,
+};
+
+/** Painel de aprovação de prestadores — apenas ADMIN */
+export const adminService = {
+  /** Lista todos os tenants com o prestador vinculado */
+  getTenants: async () => (await api.get('/admin/tenants')).data,
+  /** Lista apenas tenants pendentes (isApproved = false) */
+  getPendingTenants: async () => (await api.get('/admin/tenants/pending')).data,
+  /** Aprova um tenant, liberando o prestador para usar o ERP completo */
+  approveTenant: async (id: string) => (await api.patch(`/admin/tenants/${id}/approve`)).data,
+  /** Suspende/rejeita um tenant */
+  rejectTenant: async (id: string) => (await api.patch(`/admin/tenants/${id}/reject`)).data,
+  /** Retorna todas as métricas de um tenant para o dashboard do ADMIN */
+  getTenantDashboard: async (id: string) => (await api.get(`/admin/tenants/${id}/dashboard`)).data,
 };
 
 export default api;

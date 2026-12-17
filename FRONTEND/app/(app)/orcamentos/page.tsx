@@ -461,11 +461,52 @@ function ConvertModal({ quote, onClose, onSaved }: {
   );
 }
 
+// ─── Modal de exclusão ────────────────────────────────────────────────────────
+
+function QuoteDeleteModal({ quote, onClose, onSaved }: {
+  quote: Quote | null; onClose: () => void; onSaved: () => Promise<void>;
+}) {
+  const [loading, setLoading] = useState(false);
+
+  const confirm = async () => {
+    if (!quote) return;
+    setLoading(true);
+    try {
+      await quoteService.delete(quote.id);
+      await onSaved();
+      onClose();
+      toast({ title: 'Orçamento excluído com sucesso!', variant: 'success' });
+    } catch (err) {
+      toast({ title: 'Erro ao excluir orçamento', description: safeError(err), variant: 'destructive' });
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <Dialog open={!!quote} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Excluir orçamento</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground py-2">
+          Deseja excluir permanentemente o orçamento <strong>{quote?.quoteNumber}</strong> ({formatCurrency(quote?.total ?? 0)})?
+          Orçamentos com faturas ou projetos vinculados não podem ser excluídos.
+        </p>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose} disabled={loading}>Cancelar</Button>
+          <Button variant="destructive" onClick={() => void confirm()} disabled={loading}>
+            {loading ? 'Excluindo...' : 'Excluir'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ─── Card de orçamento ────────────────────────────────────────────────────────
 
-function QuoteCard({ quote, clientName, linked, onStatusClick, onConvertClick, onPdfClick }: {
+function QuoteCard({ quote, clientName, linked, onStatusClick, onConvertClick, onPdfClick, onDelete }: {
   quote: Quote; clientName: string; linked: boolean;
-  onStatusClick: () => void; onConvertClick: () => void; onPdfClick: () => void;
+  onStatusClick: () => void; onConvertClick: () => void; onPdfClick: () => void; onDelete?: () => void;
 }) {
   return (
     <Card className="transition-shadow hover:shadow-md">
@@ -521,6 +562,16 @@ function QuoteCard({ quote, clientName, linked, onStatusClick, onConvertClick, o
             <ArrowRight className="mr-1.5 h-3.5 w-3.5" />
             {linked ? 'Já convertido' : 'Converter'}
           </Button>
+          {onDelete && (
+            <Button
+              variant="outline" size="sm"
+              className="text-destructive hover:bg-destructive hover:text-destructive-foreground"
+              onClick={onDelete}
+              title="Excluir orçamento"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          )}
         </div>
       </CardContent>
     </Card>
@@ -542,6 +593,7 @@ export default function OrcamentosPage() {
   const [createOpen,  setCreateOpen]  = useState(false);
   const [statusQuote, setStatusQuote] = useState<Quote | null>(null);
   const [convertQuote, setConvertQuote] = useState<Quote | null>(null);
+  const [deleteQuote, setDeleteQuote] = useState<Quote | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -608,6 +660,7 @@ export default function OrcamentosPage() {
       <QuoteCreateModal  open={createOpen}       clients={clients} onClose={() => setCreateOpen(false)}   onSaved={load} />
       <StatusModal       quote={statusQuote}      onClose={() => setStatusQuote(null)}   onSaved={load} />
       <ConvertModal      quote={convertQuote}     onClose={() => setConvertQuote(null)}  onSaved={load} />
+      <QuoteDeleteModal  quote={deleteQuote}      onClose={() => setDeleteQuote(null)}   onSaved={load} />
 
       <div className="space-y-6">
         {/* Header */}
@@ -705,6 +758,7 @@ export default function OrcamentosPage() {
                   onStatusClick={()  => setStatusQuote(quote)}
                   onConvertClick={() => setConvertQuote(quote)}
                   onPdfClick={()     => void downloadPdf(quote)}
+                  onDelete={()       => setDeleteQuote(quote)}
                 />
               ))}
             </div>

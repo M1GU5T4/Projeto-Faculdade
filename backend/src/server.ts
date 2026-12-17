@@ -17,6 +17,7 @@ import dashboardRoutes from './routes/dashboard';
 import stockRoutes from './routes/stock';
 import stockImportRoutes from './routes/stockImport';
 import settingsRoutes from './routes/settings-simple';
+import adminRoutes from './routes/admin';
 
 dotenv.config();
 
@@ -103,6 +104,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/stock', stockRoutes);
 app.use('/api/stock/import', stockImportRoutes);
+app.use('/api/admin', adminRoutes);
 
 // Middleware de tratamento de erros (deve ser o último)
 app.use(errorHandler);

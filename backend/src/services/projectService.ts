@@ -146,6 +146,7 @@ class ProjectService {
         data: {
           name: data.name,
           clientId: data.clientId,
+          tenantId: (data as any).tenantId || 'legacy-tenant',
           quoteId: data.quoteId || null,
           startDate: new Date(data.startDate),
           endDate: data.endDate ? new Date(data.endDate) : null,

@@ -1,11 +1,10 @@
 import express from 'express';
 import { z } from 'zod';
-import { PrismaClient } from '@prisma/client';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, authorizeRoles, requireApproved, AuthRequest } from '../middleware/auth';
+import prisma from '../lib/prisma';
 import PDFDocument from 'pdfkit';
 
 const router = express.Router();
-const prisma = new PrismaClient();
 
 const lineItemSchema = z.object({
   stockItemId: z.string().nullable().optional(),
@@ -23,7 +22,7 @@ const quoteSchema = z.object({
   lineItems: z.array(lineItemSchema).min(1, 'Pelo menos um item é obrigatório'),
   tax: z.number().min(0, 'Taxa não pode ser negativa').optional(),
   status: z.enum(['RASCUNHO', 'ENVIADO', 'APROVADO', 'REJEITADO']).optional(),
-  notes: z.string().nullable().optional(), // Campo para observações
+  notes: z.string().nullable().optional(),
 });
 
 const projectConversionSchema = z.object({
@@ -36,28 +35,19 @@ const projectConversionSchema = z.object({
 });
 
 router.use(authenticateToken);
+router.use(authorizeRoles('ADMIN', 'PRESTADOR'));
 
-// Listar todos os orçamentos
-router.get('/', async (req, res) => {
+router.get('/', async (req: AuthRequest, res) => {
   try {
+    const { tenantId } = req.user!;
     const quotes = await prisma.quote.findMany({
+      where: tenantId ? { tenantId } : {},
       include: {
-        client: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          }
-        },
-        lineItems: {
-          include: {
-            stockItem: true
-          }
-        },
+        client: { select: { id: true, name: true, email: true } },
+        lineItems: { include: { stockItem: true } },
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
     });
-
     res.json(quotes);
   } catch (error) {
     console.error('Erro ao buscar orçamentos:', error);
@@ -65,27 +55,39 @@ router.get('/', async (req, res) => {
   }
 });
 
-// Buscar orçamento por ID
-router.get('/:id', async (req, res) => {
+router.get('/approved', async (req: AuthRequest, res) => {
   try {
-    const { id } = req.params;
+    const { tenantId } = req.user!;
+    const approvedQuotes = await prisma.quote.findMany({
+      where: {
+        ...(tenantId ? { tenantId } : {}),
+        status: 'APROVADO',
+        invoices: { none: {} },
+      },
+      include: {
+        client: { select: { id: true, name: true, email: true } },
+        lineItems: { include: { stockItem: true } },
+        _count: { select: { invoices: true, projects: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    res.json(approvedQuotes);
+  } catch (error) {
+    console.error('Erro ao buscar orçamentos aprovados:', error);
+    res.status(500).json({ error: 'Erro interno do servidor' });
+  }
+});
 
-    const quote = await prisma.quote.findUnique({
-      where: { id },
+router.get('/:id', async (req: AuthRequest, res) => {
+  try {
+    const quote = await prisma.quote.findFirst({
+      where: { id: req.params.id, tenantId: req.user!.tenantId! },
       include: {
         client: true,
-        lineItems: {
-          include: {
-            stockItem: true
-          }
-        },
-      }
+        lineItems: { include: { stockItem: true } },
+      },
     });
-
-    if (!quote) {
-      return res.status(404).json({ error: 'Orçamento não encontrado' });
-    }
-
+    if (!quote) return res.status(404).json({ error: 'Orçamento não encontrado' });
     res.json(quote);
   } catch (error) {
     console.error('Erro ao buscar orçamento:', error);
@@ -93,29 +95,18 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// Criar novo orçamento
-router.post('/', async (req, res) => {
+router.post('/', requireApproved, async (req: AuthRequest, res) => {
   try {
     const data = quoteSchema.parse(req.body);
+    const tenantId = req.user!.tenantId!;
 
-    // Verificar se o cliente existe
-    const client = await prisma.client.findUnique({
-      where: { id: data.clientId }
-    });
+    const client = await prisma.client.findFirst({ where: { id: data.clientId, tenantId } });
+    if (!client) return res.status(400).json({ error: 'Cliente não encontrado' });
 
-    if (!client) {
-      return res.status(400).json({ error: 'Cliente não encontrado' });
-    }
+    const existingQuote = await prisma.quote.findUnique({ where: { quoteNumber: data.quoteNumber } });
+    if (existingQuote) return res.status(400).json({ error: 'Número do orçamento já existe' });
 
-    // Verificar se o número do orçamento já existe
-    const existingQuote = await prisma.quote.findUnique({
-      where: { quoteNumber: data.quoteNumber }
-    });
-
-    if (existingQuote) {
-      return res.status(400).json({ error: 'Número do orçamento já existe' });
-    }
-
+    // Valida disponibilidade de estoque pertencente ao tenant
     const requestedStock = new Map<string, number>();
     for (const item of data.lineItems) {
       if (item.stockItemId) {
@@ -125,21 +116,17 @@ router.post('/', async (req, res) => {
 
     if (requestedStock.size > 0) {
       const stockItems = await prisma.stockItem.findMany({
-        where: { id: { in: [...requestedStock.keys()] }, isActive: true, quantity: { gt: 0 } },
+        where: { id: { in: [...requestedStock.keys()] }, tenantId, isActive: true, quantity: { gt: 0 } },
         select: { id: true, quantity: true },
       });
       const availableById = new Map(stockItems.map((item) => [item.id, item.quantity]));
-      const hasUnavailableItem = [...requestedStock].some(([id, quantity]) =>
-        (availableById.get(id) ?? 0) < quantity
-      );
-
-      if (hasUnavailableItem) {
+      const hasUnavailable = [...requestedStock].some(([id, qty]) => (availableById.get(id) ?? 0) < qty);
+      if (hasUnavailable) {
         return res.status(400).json({ error: 'Um ou mais itens estão inativos ou sem quantidade suficiente em estoque.' });
       }
     }
 
-    // Calcular totais
-    const subtotal = data.lineItems.reduce((sum, item) => sum + (item.quantity * item.unitPrice), 0);
+    const subtotal = data.lineItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
     const tax = data.tax || 0;
     const total = subtotal + tax;
 
@@ -147,31 +134,25 @@ router.post('/', async (req, res) => {
       data: {
         quoteNumber: data.quoteNumber,
         clientId: data.clientId,
+        tenantId,
         issueDate: new Date(data.issueDate),
         expiryDate: new Date(data.expiryDate),
         subtotal,
         tax,
         total,
         status: data.status || 'RASCUNHO',
-        notes: data.notes || null, // Campo para observações
+        notes: data.notes || null,
         lineItems: {
-          create: data.lineItems.map(item => ({
+          create: data.lineItems.map((item) => ({
             stockItemId: item.stockItemId || null,
             description: item.description,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
             total: item.quantity * item.unitPrice,
-          }))
-        }
-      },
-      include: {
-        client: true,
-        lineItems: {
-          include: {
-            stockItem: true
-          }
+          })),
         },
-      }
+      },
+      include: { client: true, lineItems: { include: { stockItem: true } } },
     });
 
     res.status(201).json(quote);
@@ -184,22 +165,16 @@ router.post('/', async (req, res) => {
   }
 });
 
-// Atualizar orçamento
-router.put('/:id', async (req, res) => {
+router.put('/:id', requireApproved, async (req: AuthRequest, res) => {
   try {
     const { id } = req.params;
     const data = quoteSchema.parse(req.body);
+    const tenantId = req.user!.tenantId!;
 
-    const existingQuote = await prisma.quote.findUnique({
-      where: { id }
-    });
+    const existing = await prisma.quote.findFirst({ where: { id, tenantId } });
+    if (!existing) return res.status(404).json({ error: 'Orçamento não encontrado' });
 
-    if (!existingQuote) {
-      return res.status(404).json({ error: 'Orçamento não encontrado' });
-    }
-
-    // Calcular totais
-    const subtotal = data.lineItems.reduce((sum, item) => sum + (item.quantity * item.unitPrice), 0);
+    const subtotal = data.lineItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
     const tax = data.tax || 0;
     const total = subtotal + tax;
 
@@ -213,27 +188,20 @@ router.put('/:id', async (req, res) => {
         subtotal,
         tax,
         total,
-        status: data.status || existingQuote.status,
-        notes: data.notes || null, // Campo para observações
+        status: data.status || existing.status,
+        notes: data.notes || null,
         lineItems: {
           deleteMany: {},
-          create: data.lineItems.map(item => ({
+          create: data.lineItems.map((item) => ({
             stockItemId: item.stockItemId || null,
             description: item.description,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
             total: item.quantity * item.unitPrice,
-          }))
-        }
-      },
-      include: {
-        client: true,
-        lineItems: {
-          include: {
-            stockItem: true
-          }
+          })),
         },
-      }
+      },
+      include: { client: true, lineItems: { include: { stockItem: true } } },
     });
 
     res.json(quote);
@@ -246,22 +214,29 @@ router.put('/:id', async (req, res) => {
   }
 });
 
-// Deletar orçamento
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireApproved, async (req: AuthRequest, res) => {
   try {
     const { id } = req.params;
 
-    const existingQuote = await prisma.quote.findUnique({
-      where: { id }
+    const existing = await prisma.quote.findFirst({
+      where: { id, tenantId: req.user!.tenantId! },
     });
+    if (!existing) return res.status(404).json({ error: 'Orçamento não encontrado' });
 
-    if (!existingQuote) {
-      return res.status(404).json({ error: 'Orçamento não encontrado' });
+    // Faturas e projetos referenciam o orçamento por FK — bloqueia exclusão nesses casos
+    const [invoiceCount, projectCount] = await Promise.all([
+      prisma.invoice.count({ where: { quoteId: id } }),
+      prisma.project.count({ where: { quoteId: id } }),
+    ]);
+    if (invoiceCount > 0 || projectCount > 0) {
+      const vinculos = [
+        invoiceCount > 0 ? `${invoiceCount} fatura(s)` : null,
+        projectCount > 0 ? `${projectCount} projeto(s)` : null,
+      ].filter(Boolean).join(' e ');
+      return res.status(400).json({ error: `Este orçamento possui ${vinculos} vinculado(s). Exclua-os antes de excluir o orçamento.` });
     }
 
-    await prisma.quote.delete({
-      where: { id }
-    });
+    await prisma.quote.delete({ where: { id } });
 
     res.json({ message: 'Orçamento deletado com sucesso' });
   } catch (error) {
@@ -270,370 +245,142 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-// Buscar orçamentos aprovados (para faturas)
-router.get('/approved', async (req, res) => {
+router.get('/:id/pdf', async (req: AuthRequest, res) => {
   try {
-    const approvedQuotes = await prisma.quote.findMany({
-      where: {
-        status: 'APROVADO',
-        // Opcional: verificar se já não tem fatura associada
-        invoices: {
-          none: {} // Orçamentos que ainda não viraram fatura
-        }
-      },
-      include: {
-        client: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          }
-        },
-        lineItems: {
-          include: {
-            stockItem: true
-          }
-        },
-        _count: {
-          select: {
-            invoices: true, // Contar faturas associadas
-            projects: true  // Contar projetos associados
-          }
-        }
-      },
-      orderBy: { createdAt: 'desc' }
+    const quote = await prisma.quote.findFirst({
+      where: { id: req.params.id, tenantId: req.user!.tenantId! },
+      include: { client: true, lineItems: { include: { stockItem: true } } },
     });
+    if (!quote) return res.status(404).json({ error: 'Orçamento não encontrado' });
 
-    res.json(approvedQuotes);
-  } catch (error) {
-    console.error('Erro ao buscar orçamentos aprovados:', error);
-    res.status(500).json({ error: 'Erro interno do servidor' });
-  }
-});
-
-// Gerar PDF do orçamento
-router.get('/:id/pdf', async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    // Buscar o orçamento com dados relacionados
-    const quote = await prisma.quote.findUnique({
-      where: { id },
-      include: {
-        client: true,
-        lineItems: {
-          include: {
-            stockItem: true
-          }
-        }
-      }
-    });
-
-    if (!quote) {
-      return res.status(404).json({ error: 'Orçamento não encontrado' });
-    }
-
-    // Configurar headers para download do PDF
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="orcamento-${quote.quoteNumber}.pdf"`);
 
-    // Criar documento PDF
     const doc = new PDFDocument({ margin: 50 });
-
-    // Pipe do documento para a resposta
     doc.pipe(res);
 
-    // Função auxiliar para formatação de moeda
-    const formatCurrency = (value: number) => {
-      return new Intl.NumberFormat('pt-BR', {
-        style: 'currency',
-        currency: 'BRL',
-      }).format(value);
-    };
+    const formatCurrency = (v: number) =>
+      new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v);
+    const formatDate = (d: Date) => new Intl.DateTimeFormat('pt-BR').format(new Date(d));
 
-    // Função auxiliar para formatação de data
-    const formatDate = (date: Date) => {
-      return new Intl.DateTimeFormat('pt-BR').format(new Date(date));
-    };
+    let y = 50;
 
-    // CABEÇALHO
-    let yPosition = 50;
+    doc.rect(50, y, 80, 60).stroke().fontSize(10).text('LOGO', 70, y + 25);
+    doc.fontSize(20).font('Helvetica-Bold').text('HE SEGURANÇA ELETRÔNICA', 150, y);
+    doc.fontSize(10).font('Helvetica')
+      .text('Rua Fictícia, 123, Centro, Cidade-UF', 150, y + 25)
+      .text('Telefone: (XX) 99999-9999 | Email: contato@heseguranca.com', 150, y + 40)
+      .text('CNPJ: XX.XXX.XXX/0001-XX', 150, y + 55);
+    y += 100;
 
-    // Logo da empresa (placeholder)
-    doc.rect(50, yPosition, 80, 60)
-      .stroke()
-      .fontSize(10)
-      .text('LOGO', 70, yPosition + 25);
+    doc.fontSize(24).font('Helvetica-Bold').text('ORÇAMENTO', 50, y, { align: 'center' });
+    y += 40;
 
-    // Informações da empresa
-    doc.fontSize(20)
-      .font('Helvetica-Bold')
-      .text('HE SEGURANÇA ELETRÔNICA', 150, yPosition);
+    doc.fontSize(12).font('Helvetica')
+      .text(`Nº: ${quote.quoteNumber}`, 50, y)
+      .text(`Status: ${quote.status}`, 400, y);
+    y += 30;
 
-    doc.fontSize(10)
-      .font('Helvetica')
-      .text('Rua Fictícia, 123, Centro, Cidade-UF', 150, yPosition + 25)
-      .text('Telefone: (XX) 99999-9999 | Email: contato@heseguranca.com', 150, yPosition + 40)
-      .text('CNPJ: XX.XXX.XXX/0001-XX', 150, yPosition + 55);
+    doc.moveTo(50, y).lineTo(550, y).stroke();
+    y += 20;
 
-    yPosition += 100;
+    doc.fontSize(14).font('Helvetica-Bold').text('CLIENTE', 50, y);
+    y += 20;
+    doc.fontSize(11).font('Helvetica').text(`Nome: ${quote.client.name}`, 50, y);
+    if (quote.client.address) { y += 15; doc.text(`Endereço: ${quote.client.address}`, 50, y); }
+    y += 15;
+    doc.text(`Email: ${quote.client.email}`, 50, y);
+    if (quote.client.phone) doc.text(`Telefone: ${quote.client.phone}`, 300, y);
+    y += 30;
 
-    // Título do documento
-    doc.fontSize(24)
-      .font('Helvetica-Bold')
-      .text('ORÇAMENTO', 50, yPosition, { align: 'center' });
+    doc.fontSize(14).font('Helvetica-Bold').text('DETALHES DO ORÇAMENTO', 50, y);
+    y += 20;
+    doc.fontSize(11).font('Helvetica')
+      .text(`Data de Emissão: ${formatDate(quote.issueDate)}`, 50, y)
+      .text(`Data de Validade: ${formatDate(quote.expiryDate)}`, 300, y);
+    y += 30;
 
-    yPosition += 40;
+    doc.fontSize(14).font('Helvetica-Bold').text('ITENS DO ORÇAMENTO', 50, y);
+    y += 20;
 
-    // Número e status do orçamento
-    doc.fontSize(12)
-      .font('Helvetica')
-      .text(`Nº: ${quote.quoteNumber}`, 50, yPosition)
-      .text(`Status: ${quote.status}`, 400, yPosition);
+    doc.fontSize(10).font('Helvetica-Bold')
+      .text('DESCRIÇÃO', 50, y)
+      .text('QTD.', 300, y)
+      .text('PREÇO UNIT.', 380, y)
+      .text('TOTAL', 480, y);
+    y += 15;
+    doc.moveTo(50, y).lineTo(550, y).stroke();
+    y += 10;
 
-    yPosition += 30;
-
-    // Linha separadora
-    doc.moveTo(50, yPosition)
-      .lineTo(550, yPosition)
-      .stroke();
-
-    yPosition += 20;
-
-    // INFORMAÇÕES DO CLIENTE
-    doc.fontSize(14)
-      .font('Helvetica-Bold')
-      .text('CLIENTE', 50, yPosition);
-
-    yPosition += 20;
-
-    doc.fontSize(11)
-      .font('Helvetica')
-      .text(`Nome: ${quote.client.name}`, 50, yPosition);
-
-    if (quote.client.address) {
-      yPosition += 15;
-      doc.text(`Endereço: ${quote.client.address}`, 50, yPosition);
-    }
-
-    yPosition += 15;
-    doc.text(`Email: ${quote.client.email}`, 50, yPosition);
-
-    if (quote.client.phone) {
-      doc.text(`Telefone: ${quote.client.phone}`, 300, yPosition);
-    }
-
-    yPosition += 30;
-
-    // DETALHES DO ORÇAMENTO
-    doc.fontSize(14)
-      .font('Helvetica-Bold')
-      .text('DETALHES DO ORÇAMENTO', 50, yPosition);
-
-    yPosition += 20;
-
-    doc.fontSize(11)
-      .font('Helvetica')
-      .text(`Data de Emissão: ${formatDate(quote.issueDate)}`, 50, yPosition)
-      .text(`Data de Validade: ${formatDate(quote.expiryDate)}`, 300, yPosition);
-
-    yPosition += 30;
-
-    // TABELA DE ITENS
-    doc.fontSize(14)
-      .font('Helvetica-Bold')
-      .text('ITENS DO ORÇAMENTO', 50, yPosition);
-
-    yPosition += 20;
-
-    // Cabeçalho da tabela
-    const tableTop = yPosition;
-    const itemCodeX = 50;
-    const descriptionX = 50;
-    const quantityX = 300;
-    const priceX = 380;
-    const totalX = 480;
-
-    doc.fontSize(10)
-      .font('Helvetica-Bold');
-
-    // Cabeçalho da tabela
-    doc.text('DESCRIÇÃO', descriptionX, tableTop)
-      .text('QTD.', quantityX, tableTop)
-      .text('PREÇO UNIT.', priceX, tableTop)
-      .text('TOTAL', totalX, tableTop);
-
-    // Linha do cabeçalho
-    yPosition += 15;
-    doc.moveTo(50, yPosition)
-      .lineTo(550, yPosition)
-      .stroke();
-
-    yPosition += 10;
-
-    // Itens da tabela
-    doc.font('Helvetica')
-      .fontSize(9);
-
+    doc.font('Helvetica').fontSize(9);
     quote.lineItems.forEach((item, index) => {
-      // Verificar se precisa de nova página
-      if (yPosition > 700) {
-        doc.addPage();
-        yPosition = 50;
-      }
-
-      const itemY = yPosition;
-
-      // Descrição (com quebra de linha se necessário)
-      const descriptionLines = doc.widthOfString(item.description) > 240
-        ? [item.description.substring(0, 40) + '...']
-        : [item.description];
-
-      doc.text(descriptionLines[0], descriptionX, itemY, { width: 240 });
-      doc.text(item.quantity.toString(), quantityX, itemY);
-      doc.text(formatCurrency(item.unitPrice), priceX, itemY);
-      doc.text(formatCurrency(item.total), totalX, itemY);
-
-      yPosition += 20;
-
-      // Linha separadora entre itens
+      if (y > 700) { doc.addPage(); y = 50; }
+      const desc = doc.widthOfString(item.description) > 240 ? item.description.substring(0, 40) + '...' : item.description;
+      doc.text(desc, 50, y, { width: 240 })
+        .text(item.quantity.toString(), 300, y)
+        .text(formatCurrency(item.unitPrice), 380, y)
+        .text(formatCurrency(item.total), 480, y);
+      y += 20;
       if (index < quote.lineItems.length - 1) {
-        doc.moveTo(50, yPosition - 5)
-          .lineTo(550, yPosition - 5)
-          .strokeColor('#E5E5E5')
-          .stroke()
-          .strokeColor('#000000');
+        doc.moveTo(50, y - 5).lineTo(550, y - 5).strokeColor('#E5E5E5').stroke().strokeColor('#000000');
       }
     });
 
-    yPosition += 10;
+    y += 10;
+    doc.moveTo(50, y).lineTo(550, y).stroke();
+    y += 20;
 
-    // Linha final da tabela
-    doc.moveTo(50, yPosition)
-      .lineTo(550, yPosition)
-      .stroke();
+    doc.fontSize(11).font('Helvetica').text('Subtotal:', 400, y).text(formatCurrency(quote.subtotal), 480, y);
+    if (quote.tax > 0) { y += 15; doc.text('Taxas/Impostos:', 400, y).text(formatCurrency(quote.tax), 480, y); }
+    y += 15;
+    doc.fontSize(14).font('Helvetica-Bold').text('TOTAL GERAL:', 400, y).text(formatCurrency(quote.total), 480, y);
+    y += 40;
 
-    yPosition += 20;
-
-    // SEÇÃO DE TOTAIS
-    const totalsX = 400;
-
-    doc.fontSize(11)
-      .font('Helvetica');
-
-    doc.text('Subtotal:', totalsX, yPosition)
-      .text(formatCurrency(quote.subtotal), totalsX + 80, yPosition);
-
-    if (quote.tax > 0) {
-      yPosition += 15;
-      doc.text('Taxas/Impostos:', totalsX, yPosition)
-        .text(formatCurrency(quote.tax), totalsX + 80, yPosition);
+    if (quote.notes?.trim()) {
+      doc.fontSize(14).font('Helvetica-Bold').text('OBSERVAÇÕES E CONDIÇÕES', 50, y);
+      y += 20;
+      doc.fontSize(10).font('Helvetica').text(quote.notes, 50, y, { width: 500, align: 'justify' });
+      y += 60;
     }
 
-    yPosition += 15;
+    if (y > 720) { doc.addPage(); y = 50; }
+    doc.moveTo(50, 730).lineTo(550, 730).stroke();
+    doc.fontSize(10).font('Helvetica-Oblique').text('Agradecemos a sua preferência!', 50, 750, { align: 'center' });
+    doc.fontSize(8).font('Helvetica').text('Página 1 de 1', 50, 765, { align: 'right' });
 
-    // Total geral em destaque
-    doc.fontSize(14)
-      .font('Helvetica-Bold');
-
-    doc.text('TOTAL GERAL:', totalsX, yPosition)
-      .text(formatCurrency(quote.total), totalsX + 80, yPosition);
-
-    yPosition += 40;
-
-    // SEÇÃO DE OBSERVAÇÕES
-    if (quote.notes && quote.notes.trim()) {
-      doc.fontSize(14)
-        .font('Helvetica-Bold')
-        .text('OBSERVAÇÕES E CONDIÇÕES', 50, yPosition);
-
-      yPosition += 20;
-
-      doc.fontSize(10)
-        .font('Helvetica')
-        .text(quote.notes, 50, yPosition, { width: 500, align: 'justify' });
-
-      yPosition += 60;
-    }
-
-    // RODAPÉ
-    // Verificar se precisa de nova página para o rodapé
-    if (yPosition > 720) {
-      doc.addPage();
-      yPosition = 50;
-    }
-
-    // Posicionar rodapé na parte inferior da página
-    const footerY = 750;
-
-    // Linha separadora do rodapé
-    doc.moveTo(50, footerY - 20)
-      .lineTo(550, footerY - 20)
-      .stroke();
-
-    // Mensagem de agradecimento
-    doc.fontSize(10)
-      .font('Helvetica-Oblique')
-      .text('Agradecemos a sua preferência!', 50, footerY, { align: 'center' });
-
-    // Numeração de página
-    doc.fontSize(8)
-      .font('Helvetica')
-      .text('Página 1 de 1', 50, footerY + 15, { align: 'right' });
-
-    // Finalizar o documento
     doc.end();
-
   } catch (error) {
     console.error('Erro ao gerar PDF do orçamento:', error);
     res.status(500).json({ error: 'Erro interno ao gerar PDF' });
   }
 });
 
-// Converter orçamento aprovado em projeto
-router.post('/:id/convert-to-project', async (req, res) => {
+router.post('/:id/convert-to-project', requireApproved, async (req: AuthRequest, res) => {
   try {
     const { id } = req.params;
-    const { projectName, startDate, endDate, description, budget, progress } = projectConversionSchema.parse(req.body);
+    const { projectName, startDate, endDate, description, budget, progress } =
+      projectConversionSchema.parse(req.body);
+    const tenantId = req.user!.tenantId!;
 
-    // Verificar se o orçamento existe e está aprovado
-    const quote = await prisma.quote.findUnique({
-      where: { id },
-      include: {
-        client: true,
-        lineItems: {
-          include: {
-            stockItem: true
-          }
-        }
-      }
+    const quote = await prisma.quote.findFirst({
+      where: { id, tenantId },
+      include: { client: true, lineItems: { include: { stockItem: true } } },
     });
-
-    if (!quote) {
-      return res.status(404).json({ error: 'Orçamento não encontrado' });
-    }
-
+    if (!quote) return res.status(404).json({ error: 'Orçamento não encontrado' });
     if (quote.status !== 'APROVADO') {
       return res.status(400).json({ error: 'Apenas orçamentos aprovados podem ser convertidos em projetos' });
     }
 
-    // Verificar se já existe um projeto para este orçamento
-    const existingProject = await prisma.project.findFirst({
-      where: { quoteId: id }
-    });
-
+    const existingProject = await prisma.project.findFirst({ where: { quoteId: id } });
     if (existingProject) {
-      return res.status(400).json({
-        error: 'Este orçamento já foi convertido em projeto',
-        projectId: existingProject.id
-      });
+      return res.status(400).json({ error: 'Este orçamento já foi convertido em projeto', projectId: existingProject.id });
     }
 
-    // Criar o projeto baseado no orçamento
     const project = await prisma.project.create({
       data: {
         name: projectName || `Projeto - ${quote.quoteNumber}`,
         clientId: quote.clientId,
+        tenantId,
         quoteId: quote.id,
         startDate: new Date(startDate || new Date()),
         endDate: endDate ? new Date(endDate) : null,
@@ -641,38 +388,26 @@ router.post('/:id/convert-to-project', async (req, res) => {
         description: description || quote.notes || `Projeto criado a partir do orçamento ${quote.quoteNumber}`,
         budget: budget ?? quote.total,
         progress: progress ?? 0,
-        // Criar tarefas baseadas nos itens do orçamento
         tasks: {
-          create: quote.lineItems.map((item, index) => ({
+          create: quote.lineItems.map((item) => ({
             name: `${item.description} (${item.quantity} ${item.stockItem?.unit || 'un'})`,
-            isCompleted: false
-          }))
-        }
+            isCompleted: false,
+          })),
+        },
       },
-      include: {
-        client: true,
-        quote: true,
-        tasks: true,
-        projectExpenses: true,
-        projectNotes: true
-      }
+      include: { client: true, quote: true, tasks: true, projectExpenses: true, projectNotes: true },
     });
 
-    // Criar uma nota inicial no projeto
     await prisma.projectNote.create({
       data: {
         projectId: project.id,
         title: 'Projeto Criado',
         type: 'GERAL',
-        content: `Projeto criado automaticamente a partir do orçamento ${quote.quoteNumber}. Valor total: R$ ${quote.total.toFixed(2)}`
-      }
+        content: `Projeto criado automaticamente a partir do orçamento ${quote.quoteNumber}. Valor total: R$ ${quote.total.toFixed(2)}`,
+      },
     });
 
-    res.json({
-      message: 'Orçamento convertido em projeto com sucesso',
-      project
-    });
-
+    res.json({ message: 'Orçamento convertido em projeto com sucesso', project });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: error.errors[0].message });
