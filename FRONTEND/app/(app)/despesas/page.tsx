@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { expenseService, invoiceService } from '@/services/api';
-import type { Expense, Invoice } from '@/types';
+import { expenseService, projectService } from '@/services/api';
+import type { Expense, Project } from '@/types';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from '@/hooks/use-toast';
 import {
-  TrendingDown, Link2, Receipt, Layers,
+  TrendingDown, Link2, FolderKanban, Layers,
   RefreshCw, Plus, Search, X, Calendar, Tag,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -26,6 +26,9 @@ const formatCurrency = (v: number) => fmt.format(v);
 const formatDate     = (v: string) => { try { return fmtDate.format(new Date(v)); } catch { return v; } };
 const toDateInput    = (d: Date)   => d.toISOString().slice(0, 10);
 const safeError      = (e: unknown) => e instanceof Error ? e.message : 'Erro inesperado.';
+
+const formatStatus = (s: string) =>
+  s.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 
 // ─── StatCard ─────────────────────────────────────────────────────────────────
 
@@ -55,34 +58,45 @@ function StatCard({ label, value, icon: Icon, color = 'primary' }: {
   );
 }
 
-// ─── Modal de criação ─────────────────────────────────────────────────────────
+// ─── Modal de criação/edição ──────────────────────────────────────────────────
 
-type FormState = { category: string; description: string; amount: string; date: string; invoiceId: string };
+type FormState = { category: string; description: string; amount: string; date: string; projectId: string };
 
-function ExpenseCreateModal({ open, invoices, onClose, onSaved }: {
-  open: boolean; invoices: Invoice[]; onClose: () => void; onSaved: () => Promise<void>;
+function ExpenseCreateModal({ open, expense, projects, onClose, onSaved }: {
+  open: boolean; expense: Expense | null; projects: Project[]; onClose: () => void; onSaved: () => Promise<void>;
 }) {
-  const [form, setForm]           = useState<FormState>({ category: '', description: '', amount: '', date: toDateInput(new Date()), invoiceId: '' });
-  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [form, setForm]           = useState<FormState>({ category: '', description: '', amount: '', date: toDateInput(new Date()), projectId: '' });
+  const [projectSearch, setProjectSearch] = useState('');
   const [saving, setSaving]       = useState(false);
 
   useEffect(() => {
     if (open) {
-      setForm({ category: '', description: '', amount: '', date: toDateInput(new Date()), invoiceId: '' });
-      setInvoiceSearch('');
+      setForm(expense ? {
+        category:    expense.category,
+        description: expense.description,
+        amount:      String(expense.amount),
+        date:        expense.date.slice(0, 10),
+        projectId:   expense.projectId ?? '',
+      } : {
+        category: '', description: '', amount: '',
+        date: toDateInput(new Date()), projectId: '',
+      });
+      setProjectSearch('');
       setSaving(false);
     }
-  }, [open]);
+  }, [open, expense]);
 
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm((f) => ({ ...f, [k]: v }));
 
-  const filteredInvoices = useMemo(() => {
-    const q = invoiceSearch.trim().toLowerCase();
-    if (!q) return invoices;
-    return invoices.filter((i) => i.invoiceNumber.toLowerCase().includes(q));
-  }, [invoiceSearch, invoices]);
+  const filteredProjects = useMemo(() => {
+    const q = projectSearch.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter((p) =>
+      [p.name, p.client?.name ?? ''].some((f) => f.toLowerCase().includes(q))
+    );
+  }, [projectSearch, projects]);
 
-  const selectedInvoice = invoices.find((i) => i.id === form.invoiceId);
+  const selectedProject = projects.find((p) => p.id === form.projectId);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,18 +113,23 @@ function ExpenseCreateModal({ open, invoices, onClose, onSaved }: {
 
     setSaving(true);
     try {
-      await expenseService.create({
+      const payload = {
         category:    form.category.trim(),
         description: form.description.trim(),
         amount,
         date:        form.date,
-        invoiceId:   form.invoiceId || undefined,
-      });
+        projectId:   form.projectId || undefined,
+      };
+      if (expense) {
+        await expenseService.update(expense.id, payload);
+      } else {
+        await expenseService.create(payload);
+      }
       await onSaved();
       onClose();
-      toast({ title: 'Despesa cadastrada com sucesso!', variant: 'success' });
+      toast({ title: expense ? 'Despesa atualizada com sucesso!' : 'Despesa cadastrada com sucesso!', variant: 'success' });
     } catch (err) {
-      toast({ title: 'Erro ao criar despesa', description: safeError(err), variant: 'destructive' });
+      toast({ title: expense ? 'Erro ao atualizar despesa' : 'Erro ao criar despesa', description: safeError(err), variant: 'destructive' });
     } finally { setSaving(false); }
   };
 
@@ -118,7 +137,7 @@ function ExpenseCreateModal({ open, invoices, onClose, onSaved }: {
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Nova despesa</DialogTitle>
+          <DialogTitle>{expense ? 'Editar despesa' : 'Nova despesa'}</DialogTitle>
         </DialogHeader>
 
         <form onSubmit={submit} className="space-y-4 py-2">
@@ -170,59 +189,59 @@ function ExpenseCreateModal({ open, invoices, onClose, onSaved }: {
             </div>
           </div>
 
-          {/* Vínculo com fatura */}
+          {/* Vínculo opcional com projeto */}
           <div className="space-y-1.5">
-            <Label>Vincular a fatura <span className="text-xs text-muted-foreground">(opcional)</span></Label>
+            <Label>Vincular a projeto <span className="text-xs text-muted-foreground">(opcional)</span></Label>
             <Input
-              placeholder="Buscar por número da fatura..."
-              value={invoiceSearch}
-              onChange={(e) => setInvoiceSearch(e.target.value)}
+              placeholder="Buscar por nome do projeto ou cliente..."
+              value={projectSearch}
+              onChange={(e) => setProjectSearch(e.target.value)}
             />
             <div className="max-h-40 overflow-y-auto rounded-md border bg-background divide-y divide-border">
               {/* Opção avulsa */}
               <button
                 type="button"
-                onClick={() => set('invoiceId', '')}
+                onClick={() => set('projectId', '')}
                 className={cn(
                   'w-full text-left px-3 py-2 text-sm transition-colors hover:bg-accent',
-                  !form.invoiceId && 'bg-primary/10 font-semibold'
+                  !form.projectId && 'bg-primary/10 font-semibold'
                 )}
               >
                 <p className="font-medium">Despesa avulsa</p>
-                <p className="text-xs text-muted-foreground">Sem vínculo com fatura</p>
+                <p className="text-xs text-muted-foreground">Sem vínculo com projeto</p>
               </button>
 
-              {filteredInvoices.length === 0 && invoiceSearch && (
-                <p className="p-3 text-sm text-muted-foreground">Nenhuma fatura encontrada.</p>
+              {filteredProjects.length === 0 && projectSearch && (
+                <p className="p-3 text-sm text-muted-foreground">Nenhum projeto encontrado.</p>
               )}
 
-              {filteredInvoices.map((inv) => (
+              {filteredProjects.map((project) => (
                 <button
-                  key={inv.id}
+                  key={project.id}
                   type="button"
-                  onClick={() => set('invoiceId', inv.id)}
+                  onClick={() => set('projectId', project.id)}
                   className={cn(
                     'w-full text-left px-3 py-2 text-sm transition-colors hover:bg-accent',
-                    form.invoiceId === inv.id && 'bg-primary/10 font-semibold'
+                    form.projectId === project.id && 'bg-primary/10 font-semibold'
                   )}
                 >
-                  <p className="font-medium">{inv.invoiceNumber}</p>
+                  <p className="font-medium">{project.name}</p>
                   <p className="text-xs text-muted-foreground">
-                    {formatCurrency(inv.total)} · vence em {formatDate(inv.dueDate)}
+                    {project.client?.name ?? 'Cliente'} · {formatStatus(project.status)}
                   </p>
                 </button>
               ))}
             </div>
 
-            {/* Fatura selecionada */}
-            {selectedInvoice && (
+            {/* Projeto selecionado */}
+            {selectedProject && (
               <div className="flex items-center justify-between rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
-                <div className="flex items-center gap-2 text-sm">
-                  <Link2 className="h-3.5 w-3.5 text-primary" />
-                  <span className="font-medium text-primary">{selectedInvoice.invoiceNumber}</span>
-                  <span className="text-muted-foreground">— {formatCurrency(selectedInvoice.total)}</span>
+                <div className="flex items-center gap-2 text-sm min-w-0">
+                  <FolderKanban className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  <span className="font-medium text-primary truncate">{selectedProject.name}</span>
+                  <span className="text-muted-foreground truncate">— {selectedProject.client?.name ?? 'Cliente'}</span>
                 </div>
-                <button type="button" onClick={() => set('invoiceId', '')} className="text-muted-foreground hover:text-destructive">
+                <button type="button" onClick={() => set('projectId', '')} className="text-muted-foreground hover:text-destructive">
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -232,7 +251,7 @@ function ExpenseCreateModal({ open, invoices, onClose, onSaved }: {
           <DialogFooter className="gap-2 pt-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancelar</Button>
             <Button type="submit" disabled={saving}>
-              {saving ? 'Salvando...' : 'Criar despesa'}
+              {saving ? 'Salvando...' : expense ? 'Salvar alterações' : 'Criar despesa'}
             </Button>
           </DialogFooter>
         </form>
@@ -241,9 +260,52 @@ function ExpenseCreateModal({ open, invoices, onClose, onSaved }: {
   );
 }
 
+// ─── Modal de exclusão ────────────────────────────────────────────────────────
+
+function ExpenseDeleteModal({ expense, onClose, onSaved }: {
+  expense: Expense | null; onClose: () => void; onSaved: () => Promise<void>;
+}) {
+  const [loading, setLoading] = useState(false);
+
+  const confirm = async () => {
+    if (!expense) return;
+    setLoading(true);
+    try {
+      await expenseService.delete(expense.id);
+      await onSaved();
+      onClose();
+      toast({ title: 'Despesa excluída com sucesso!', variant: 'success' });
+    } catch (err) {
+      toast({ title: 'Erro ao excluir despesa', description: safeError(err), variant: 'destructive' });
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <Dialog open={!!expense} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Excluir despesa</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground py-2">
+          Deseja excluir permanentemente a despesa <strong>{expense?.description}</strong> ({formatCurrency(expense?.amount ?? 0)})?
+          {expense?.projectId && ' O registro também será removido dos lançamentos do projeto.'}
+        </p>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose} disabled={loading}>Cancelar</Button>
+          <Button variant="destructive" onClick={() => void confirm()} disabled={loading}>
+            {loading ? 'Excluindo...' : 'Excluir'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ─── Card de despesa ──────────────────────────────────────────────────────────
 
-function ExpenseCard({ expense, invoiceNumber }: { expense: Expense; invoiceNumber?: string }) {
+function ExpenseCard({ expense, projectName, onEdit, onDelete }: {
+  expense: Expense; projectName?: string; onEdit?: () => void; onDelete?: () => void;
+}) {
   return (
     <Card className="transition-shadow hover:shadow-md">
       <CardContent className="p-5">
@@ -264,11 +326,11 @@ function ExpenseCard({ expense, invoiceNumber }: { expense: Expense; invoiceNumb
               </span>
             </div>
 
-            {/* Vínculo com fatura */}
-            {invoiceNumber ? (
+            {/* Vínculo com projeto */}
+            {projectName ? (
               <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
-                <Receipt className="h-3 w-3" />
-                Fatura {invoiceNumber}
+                <FolderKanban className="h-3 w-3" />
+                Projeto {projectName}
               </div>
             ) : (
               <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-muted-foreground">
@@ -278,9 +340,27 @@ function ExpenseCard({ expense, invoiceNumber }: { expense: Expense; invoiceNumb
             )}
           </div>
 
-          {/* Valor */}
-          <div className="shrink-0 text-right">
+          {/* Valor + Ações */}
+          <div className="shrink-0 space-y-2 text-right">
             <p className="text-lg font-bold text-foreground">{formatCurrency(expense.amount)}</p>
+            {(onEdit || onDelete) && (
+              <div className="flex justify-end gap-2">
+                {onEdit && (
+                  <Button variant="outline" size="sm" onClick={onEdit}>
+                    Editar
+                  </Button>
+                )}
+                {onDelete && (
+                  <Button
+                    variant="outline" size="sm"
+                    className="text-destructive hover:bg-destructive hover:text-destructive-foreground"
+                    onClick={onDelete}
+                  >
+                    Excluir
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </CardContent>
@@ -292,33 +372,35 @@ function ExpenseCard({ expense, invoiceNumber }: { expense: Expense; invoiceNumb
 
 export default function DespesasPage() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [loading,  setLoading]  = useState(true);
   const [query,    setQuery]    = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [deletingExpense, setDeletingExpense] = useState<Expense | null>(null);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [e, i] = await Promise.all([
+      const [e, p] = await Promise.all([
         expenseService.getAll().catch(() => []),
-        invoiceService.getAll().catch(() => []),
+        projectService.getAll().catch(() => []),
       ]);
       setExpenses(e);
-      setInvoices(i);
+      setProjects(p);
     } finally { setLoading(false); }
   };
 
   useEffect(() => { void load(); }, []);
 
-  const invoiceNumberById = useMemo(
-    () => new Map(invoices.map((i) => [i.id, i.invoiceNumber])),
-    [invoices]
+  const projectNameById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p.name])),
+    [projects]
   );
 
   const summary = useMemo(() => {
-    const linked     = expenses.filter((e) => e.invoiceId);
-    const total      = expenses.reduce((s, e) => s + e.amount, 0);
+    const linked      = expenses.filter((e) => e.projectId);
+    const total       = expenses.reduce((s, e) => s + e.amount, 0);
     const linkedTotal = linked.reduce((s, e) => s + e.amount, 0);
     return {
       total,
@@ -332,10 +414,13 @@ export default function DespesasPage() {
     const q = query.trim().toLowerCase();
     if (!q) return expenses;
     return expenses.filter((e) =>
-      [e.description, e.category, e.invoiceId ? (invoiceNumberById.get(e.invoiceId) ?? '') : '']
-        .some((f) => f.toLowerCase().includes(q))
+      [
+        e.description,
+        e.category,
+        e.project?.name ?? (e.projectId ? (projectNameById.get(e.projectId) ?? '') : ''),
+      ].some((f) => f.toLowerCase().includes(q))
     );
-  }, [expenses, invoiceNumberById, query]);
+  }, [expenses, projectNameById, query]);
 
   // Agrupa por categoria para o resumo lateral
   const byCategory = useMemo(() => {
@@ -350,14 +435,25 @@ export default function DespesasPage() {
 
   return (
     <>
-      <ExpenseCreateModal open={createOpen} invoices={invoices} onClose={() => setCreateOpen(false)} onSaved={load} />
+      <ExpenseCreateModal
+        open={createOpen || !!editingExpense}
+        expense={editingExpense}
+        projects={projects}
+        onClose={() => { setCreateOpen(false); setEditingExpense(null); }}
+        onSaved={load}
+      />
+      <ExpenseDeleteModal
+        expense={deletingExpense}
+        onClose={() => setDeletingExpense(null)}
+        onSaved={load}
+      />
 
       <div className="space-y-6">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold">Despesas</h1>
-            <p className="text-sm text-muted-foreground">Controle de gastos e vínculos com faturas</p>
+            <p className="text-sm text-muted-foreground">Controle de gastos e vínculos com projetos</p>
           </div>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={load} disabled={loading}>
@@ -373,9 +469,9 @@ export default function DespesasPage() {
         {/* StatCards */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard label="Total gasto"    value={formatCurrency(summary.total)}       icon={TrendingDown} color="red"   />
-          <StatCard label="Vinculadas"     value={String(summary.linkedCount)}          icon={Link2}        color="blue"  />
-          <StatCard label="Com fatura"     value={formatCurrency(summary.linkedTotal)}  icon={Receipt}      color="green" />
-          <StatCard label="Avulsas"        value={formatCurrency(summary.looseTotal)}   icon={Layers}                     />
+          <StatCard label="Vinculadas"     value={String(summary.linkedCount)}         icon={Link2}        color="blue"  />
+          <StatCard label="Com projeto"    value={formatCurrency(summary.linkedTotal)} icon={FolderKanban} color="green" />
+          <StatCard label="Avulsas"        value={formatCurrency(summary.looseTotal)}  icon={Layers}                     />
         </div>
 
         {/* Busca */}
@@ -383,7 +479,7 @@ export default function DespesasPage() {
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             className="pl-9"
-            placeholder="Buscar por descrição, categoria ou número da fatura..."
+            placeholder="Buscar por descrição, categoria ou projeto..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -422,7 +518,9 @@ export default function DespesasPage() {
                   <ExpenseCard
                     key={expense.id}
                     expense={expense}
-                    invoiceNumber={expense.invoiceId ? invoiceNumberById.get(expense.invoiceId) : undefined}
+                    projectName={expense.project?.name ?? (expense.projectId ? projectNameById.get(expense.projectId) : undefined)}
+                    onEdit={()    => setEditingExpense(expense)}
+                    onDelete={()  => setDeletingExpense(expense)}
                   />
                 ))}
               </>
@@ -467,7 +565,7 @@ export default function DespesasPage() {
                 <p className="text-sm font-semibold">Distribuição</p>
                 <div className="space-y-2">
                   <div className="flex justify-between text-xs">
-                    <span className="text-muted-foreground">Vinculadas a faturas</span>
+                    <span className="text-muted-foreground">Vinculadas a projetos</span>
                     <span className="font-semibold">{formatCurrency(summary.linkedTotal)}</span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">

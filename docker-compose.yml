@@ -57,8 +57,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.frontend
-      args:
-        NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-http://localhost:8080}"
+      # Sem NEXT_PUBLIC_API_URL → api.ts usa URL relativa (/api)
+      # O nginx roteia /api/* para o backend na rede interna Docker.
+      # Funciona em qualquer host/IP sem reconfiguração.
     container_name: orcamento_frontend
     restart: unless-stopped
     depends_on:
@@ -66,8 +67,6 @@ services:
         condition: service_healthy
     ports:
       - "3000:3000"
-    environment:
-      NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-http://localhost:8080}"
     networks:
       - app-network
 

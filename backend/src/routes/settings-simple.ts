@@ -1,20 +1,6 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, AuthRequest } from '../middleware/auth';
 import { logger } from '../lib/logger';
-
-// Estender o tipo Request para incluir user
-declare global {
-  namespace Express {
-    interface Request {
-      user?: {
-        id: string;
-        email: string;
-        name: string;
-        role: string;
-      };
-    }
-  }
-}
 
 const router = express.Router();
 
@@ -25,21 +11,13 @@ router.use(authenticateToken);
 const userSettings: Record<string, any> = {};
 
 // Obter configurações do usuário
-router.get('/', async (req, res) => {
+router.get('/', async (req: AuthRequest, res) => {
   try {
     const userId = req.user?.id;
-    
-    if (!userId) {
-      return res.status(401).json({ error: 'Usuário não autenticado' });
-    }
+    if (!userId) return res.status(401).json({ error: 'Usuário não autenticado' });
 
     const settings = userSettings[userId] || {
-      theme: 'light',
-      notifications: {
-        newQuotes: true,
-        overdueInvoices: true,
-        weeklyReports: false,
-      }
+      notifications: { newQuotes: true, overdueInvoices: true, weeklyReports: false },
     };
 
     logger.info('Configurações do usuário obtidas', { userId });
@@ -51,17 +29,13 @@ router.get('/', async (req, res) => {
 });
 
 // Atualizar configurações do usuário
-router.put('/', async (req, res) => {
+router.put('/', async (req: AuthRequest, res) => {
   try {
     const userId = req.user?.id;
-    
-    if (!userId) {
-      return res.status(401).json({ error: 'Usuário não autenticado' });
-    }
+    if (!userId) return res.status(401).json({ error: 'Usuário não autenticado' });
 
     const { theme, notifications } = req.body;
 
-    // Atualizar configurações em memória
     userSettings[userId] = {
       ...userSettings[userId],
       ...(theme && { theme }),

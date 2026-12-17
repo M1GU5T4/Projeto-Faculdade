@@ -1,14 +1,15 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { API_URL, clientService, projectService, quoteService } from '@/services/api';
-import type { Client, Project, Quote, QuoteLineItem } from '@/types';
+import { API_URL, clientService, projectService, quoteService, stockService } from '@/services/api';
+import type { Client, Project, Quote, QuoteLineItem, StockItem } from '@/types';
 import { QuoteStatus } from '@/types';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
@@ -46,11 +47,18 @@ const statusStyle = (s: string) => ({
 
 // ─── Tipos internos ────────────────────────────────────────────────────────────
 
-type LineDraft = { id: string; description: string; quantity: string; unitPrice: string };
+type LineDraft = {
+  id: string;
+  kind: 'stock' | 'labor' | null;
+  stockItemId: string;
+  description: string;
+  quantity: string;
+  unitPrice: string;
+};
 type FormState = { quoteNumber: string; clientId: string; issueDate: string; expiryDate: string; tax: string; notes: string; lineItems: LineDraft[] };
 
 function newDraft(): LineDraft {
-  return { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, description: '', quantity: '1', unitPrice: '0' };
+  return { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, kind: null, stockItemId: '', description: '', quantity: '1', unitPrice: '' };
 }
 
 function defaultForm(clients: Client[]): FormState {
@@ -98,16 +106,53 @@ function QuoteCreateModal({ open, clients, onClose, onSaved }: {
 }) {
   const [form, setForm]           = useState<FormState>(defaultForm(clients));
   const [clientSearch, setClientSearch] = useState('');
+  const [stockItems, setStockItems] = useState<StockItem[]>([]);
+  const [loadingStock, setLoadingStock] = useState(false);
   const [saving, setSaving]       = useState(false);
 
   useEffect(() => {
-    if (open) { setForm(defaultForm(clients)); setClientSearch(''); setSaving(false); }
+    if (!open) return;
+    let active = true;
+    setForm(defaultForm(clients));
+    setClientSearch('');
+    setSaving(false);
+    setLoadingStock(true);
+    stockService.getItems({ availableOnly: true })
+      .then((items: StockItem[]) => {
+        if (active) setStockItems(items.filter((item) => item.isActive && item.quantity > 0));
+      })
+      .catch((error) => {
+        if (active) toast({ title: 'Erro ao carregar itens do estoque', description: safeError(error), variant: 'destructive' });
+      })
+      .finally(() => { if (active) setLoadingStock(false); });
+    return () => { active = false; };
   }, [open, clients]);
 
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm((f) => ({ ...f, [k]: v }));
 
   const updateLine = (id: string, field: keyof Omit<LineDraft, 'id'>, val: string) =>
     setForm((f) => ({ ...f, lineItems: f.lineItems.map((l) => l.id === id ? { ...l, [field]: val } : l) }));
+
+  const selectLineItem = (lineId: string, value: string) => {
+    if (value === 'labor') {
+      setForm((current) => ({
+        ...current,
+        lineItems: current.lineItems.map((line) => line.id === lineId
+          ? { ...line, kind: 'labor', stockItemId: '', description: 'Mão de obra', quantity: '1', unitPrice: '' }
+          : line),
+      }));
+      return;
+    }
+
+    const stockItem = stockItems.find((item) => item.id === value);
+    if (!stockItem) return;
+    setForm((current) => ({
+      ...current,
+      lineItems: current.lineItems.map((line) => line.id === lineId
+        ? { ...line, kind: 'stock', stockItemId: stockItem.id, description: stockItem.name, quantity: '1', unitPrice: String(stockItem.price) }
+        : line),
+    }));
+  };
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -126,11 +171,23 @@ function QuoteCreateModal({ open, clients, onClose, onSaved }: {
     if (!clients.length) { toast({ title: 'Sem clientes', description: 'Cadastre um cliente antes.', variant: 'destructive' }); return; }
     if (!form.quoteNumber.trim() || !form.clientId) { toast({ title: 'Campos obrigatórios', description: 'Preencha número e selecione o cliente.', variant: 'destructive' }); return; }
 
-    const lineItems = form.lineItems
-      .map((l) => ({ description: l.description.trim(), quantity: Number(l.quantity), unitPrice: Number(l.unitPrice) }))
-      .filter((l) => l.description && l.quantity > 0 && l.unitPrice > 0);
+    const selectedLines = form.lineItems.filter((line) => line.kind);
+    if (!selectedLines.length) { toast({ title: 'Itens inválidos', description: 'Adicione um produto do estoque ou uma mão de obra.', variant: 'destructive' }); return; }
 
-    if (!lineItems.length) { toast({ title: 'Itens inválidos', description: 'Adicione ao menos um item com descrição, quantidade e preço.', variant: 'destructive' }); return; }
+    const hasInvalidLine = selectedLines.some((line) =>
+      !line.description.trim() || Number(line.quantity) <= 0 || Number(line.unitPrice) <= 0
+    );
+    if (hasInvalidLine) {
+      toast({ title: 'Revise os itens', description: 'Informe descrição, quantidade e valor maior que zero para cada item.', variant: 'destructive' });
+      return;
+    }
+
+    const lineItems = selectedLines.map((line) => ({
+      stockItemId: line.kind === 'stock' ? line.stockItemId : null,
+      description: line.description.trim(),
+      quantity: Number(line.quantity),
+      unitPrice: Number(line.unitPrice),
+    }));
 
     setSaving(true);
     try {
@@ -142,7 +199,7 @@ function QuoteCreateModal({ open, clients, onClose, onSaved }: {
         tax:         Number(form.tax || 0),
         notes:       form.notes.trim() || null,
         status:      QuoteStatus.Rascunho,
-        lineItems:   lineItems.map((l) => ({ ...l, total: l.quantity * l.unitPrice })),
+        lineItems:   lineItems.map((line) => ({ ...line, total: line.quantity * line.unitPrice })),
       });
       await onSaved();
       onClose();
@@ -238,19 +295,42 @@ function QuoteCreateModal({ open, clients, onClose, onSaved }: {
                     </button>
                   )}
                 </div>
-                <Input
-                  placeholder="Descrição do serviço ou produto"
-                  value={item.description}
-                  onChange={(e) => updateLine(item.id, 'description', e.target.value)}
-                />
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Produto ou serviço</Label>
+                  <Select value={item.kind === 'labor' ? 'labor' : item.stockItemId} onValueChange={(value) => selectLineItem(item.id, value)}>
+                    <SelectTrigger><SelectValue placeholder={loadingStock ? 'Carregando estoque...' : 'Selecione um item'} /></SelectTrigger>
+                    <SelectContent>
+                      {stockItems.map((stockItem) => (
+                        <SelectItem key={stockItem.id} value={stockItem.id}>
+                          {stockItem.name} · {stockItem.quantity} {stockItem.unit} · {formatCurrency(stockItem.price)}
+                        </SelectItem>
+                      ))}
+                      <SelectSeparator />
+                      <SelectItem value="labor">Mão de obra · valor livre</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {!loadingStock && stockItems.length === 0 && (
+                    <p className="text-xs text-muted-foreground">Sem produtos com saldo. Você ainda pode adicionar mão de obra.</p>
+                  )}
+                </div>
+                {item.kind && (
+                  <Input
+                    placeholder={item.kind === 'labor' ? 'Descrição do serviço' : 'Produto do estoque'}
+                    value={item.description}
+                    readOnly={item.kind === 'stock'}
+                    onChange={(e) => updateLine(item.id, 'description', e.target.value)}
+                  />
+                )}
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
-                    <Label className="text-xs">Quantidade</Label>
-                    <Input type="number" min="0" step="0.01" value={item.quantity} onChange={(e) => updateLine(item.id, 'quantity', e.target.value)} />
+                    <Label className="text-xs">
+                      Quantidade{item.kind === 'stock' ? ` (em estoque: ${stockItems.find((stockItem) => stockItem.id === item.stockItemId)?.quantity ?? 0})` : ''}
+                    </Label>
+                    <Input type="number" min="0" max={item.kind === 'stock' ? stockItems.find((stockItem) => stockItem.id === item.stockItemId)?.quantity : undefined} step="0.01" value={item.quantity} disabled={!item.kind} onChange={(e) => updateLine(item.id, 'quantity', e.target.value)} />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">Preço unitário (R$)</Label>
-                    <Input type="number" min="0" step="0.01" value={item.unitPrice} onChange={(e) => updateLine(item.id, 'unitPrice', e.target.value)} />
+                    <Label className="text-xs">Valor unitário (R$)</Label>
+                    <Input type="number" min="0" step="0.01" value={item.unitPrice} disabled={item.kind !== 'labor'} onChange={(e) => updateLine(item.id, 'unitPrice', e.target.value)} placeholder={item.kind === 'labor' ? 'Informe o valor' : undefined} />
                   </div>
                 </div>
                 <p className="text-right text-xs font-semibold text-muted-foreground">
@@ -381,11 +461,52 @@ function ConvertModal({ quote, onClose, onSaved }: {
   );
 }
 
+// ─── Modal de exclusão ────────────────────────────────────────────────────────
+
+function QuoteDeleteModal({ quote, onClose, onSaved }: {
+  quote: Quote | null; onClose: () => void; onSaved: () => Promise<void>;
+}) {
+  const [loading, setLoading] = useState(false);
+
+  const confirm = async () => {
+    if (!quote) return;
+    setLoading(true);
+    try {
+      await quoteService.delete(quote.id);
+      await onSaved();
+      onClose();
+      toast({ title: 'Orçamento excluído com sucesso!', variant: 'success' });
+    } catch (err) {
+      toast({ title: 'Erro ao excluir orçamento', description: safeError(err), variant: 'destructive' });
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <Dialog open={!!quote} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Excluir orçamento</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground py-2">
+          Deseja excluir permanentemente o orçamento <strong>{quote?.quoteNumber}</strong> ({formatCurrency(quote?.total ?? 0)})?
+          Orçamentos com faturas ou projetos vinculados não podem ser excluídos.
+        </p>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose} disabled={loading}>Cancelar</Button>
+          <Button variant="destructive" onClick={() => void confirm()} disabled={loading}>
+            {loading ? 'Excluindo...' : 'Excluir'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ─── Card de orçamento ────────────────────────────────────────────────────────
 
-function QuoteCard({ quote, clientName, linked, onStatusClick, onConvertClick, onPdfClick }: {
+function QuoteCard({ quote, clientName, linked, onStatusClick, onConvertClick, onPdfClick, onDelete }: {
   quote: Quote; clientName: string; linked: boolean;
-  onStatusClick: () => void; onConvertClick: () => void; onPdfClick: () => void;
+  onStatusClick: () => void; onConvertClick: () => void; onPdfClick: () => void; onDelete?: () => void;
 }) {
   return (
     <Card className="transition-shadow hover:shadow-md">
@@ -441,6 +562,16 @@ function QuoteCard({ quote, clientName, linked, onStatusClick, onConvertClick, o
             <ArrowRight className="mr-1.5 h-3.5 w-3.5" />
             {linked ? 'Já convertido' : 'Converter'}
           </Button>
+          {onDelete && (
+            <Button
+              variant="outline" size="sm"
+              className="text-destructive hover:bg-destructive hover:text-destructive-foreground"
+              onClick={onDelete}
+              title="Excluir orçamento"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          )}
         </div>
       </CardContent>
     </Card>
@@ -462,6 +593,7 @@ export default function OrcamentosPage() {
   const [createOpen,  setCreateOpen]  = useState(false);
   const [statusQuote, setStatusQuote] = useState<Quote | null>(null);
   const [convertQuote, setConvertQuote] = useState<Quote | null>(null);
+  const [deleteQuote, setDeleteQuote] = useState<Quote | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -528,6 +660,7 @@ export default function OrcamentosPage() {
       <QuoteCreateModal  open={createOpen}       clients={clients} onClose={() => setCreateOpen(false)}   onSaved={load} />
       <StatusModal       quote={statusQuote}      onClose={() => setStatusQuote(null)}   onSaved={load} />
       <ConvertModal      quote={convertQuote}     onClose={() => setConvertQuote(null)}  onSaved={load} />
+      <QuoteDeleteModal  quote={deleteQuote}      onClose={() => setDeleteQuote(null)}   onSaved={load} />
 
       <div className="space-y-6">
         {/* Header */}
@@ -625,6 +758,7 @@ export default function OrcamentosPage() {
                   onStatusClick={()  => setStatusQuote(quote)}
                   onConvertClick={() => setConvertQuote(quote)}
                   onPdfClick={()     => void downloadPdf(quote)}
+                  onDelete={()       => setDeleteQuote(quote)}
                 />
               ))}
             </div>

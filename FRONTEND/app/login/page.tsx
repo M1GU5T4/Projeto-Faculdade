@@ -12,8 +12,8 @@ export default function LoginPage() {
   const router = useRouter();
   const [isRegister, setIsRegister]       = useState(false);
   const [name, setName]                   = useState('');
-  const [email, setEmail]                 = useState('admin@admin.com');
-  const [password, setPassword]           = useState('admin');
+  const [email, setEmail]                 = useState('');
+  const [password, setPassword]           = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword]   = useState(false);
   const [loading, setLoading]             = useState(false);
@@ -146,11 +146,6 @@ export default function LoginPage() {
             </Button>
           </form>
 
-          {!isRegister && (
-            <p className="mt-4 text-center text-xs text-muted-foreground">
-              Demo: <span className="font-mono">admin@admin.com</span> / <span className="font-mono">admin</span>
-            </p>
-          )}
         </CardContent>
       </Card>
     </div>

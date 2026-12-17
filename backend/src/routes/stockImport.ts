@@ -1,11 +1,12 @@
 import express from 'express';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, authorizeRoles, AuthRequest } from '../middleware/auth';
 import prisma from '../lib/prisma';
 
 const router = express.Router();
 router.use(authenticateToken);
+router.use(authorizeRoles('ADMIN', 'PRESTADOR'));
 
 // Multer — armazena em memória (sem salvar disco)
 const upload = multer({
@@ -164,7 +165,7 @@ router.get('/template', (_req, res) => {
 
 // ─── POST /stock/import/preview — valida sem inserir ─────────────────────────
 
-router.post('/preview', upload.single('file'), async (req, res) => {
+router.post('/preview', upload.single('file'), async (req: AuthRequest, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
 
@@ -186,7 +187,7 @@ router.post('/preview', upload.single('file'), async (req, res) => {
 
 // ─── POST /stock/import — importa de fato ────────────────────────────────────
 
-router.post('/', upload.single('file'), async (req, res) => {
+router.post('/', upload.single('file'), async (req: AuthRequest, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'Nenhum arquivo enviado.' });
 
@@ -198,6 +199,7 @@ router.post('/', upload.single('file'), async (req, res) => {
 
     const parsed = parseRows(raw);
     const result: ImportResult = { success: 0, errors: [], items: [] };
+    const tenantId = req.user!.tenantId!;
 
     for (const entry of parsed) {
       if (entry.error || !entry.item) {
@@ -208,15 +210,20 @@ router.post('/', upload.single('file'), async (req, res) => {
 
       const item = entry.item;
       try {
-        // Busca ou cria categoria
-        let category = await prisma.stockCategory.findFirst({ where: { name: { equals: item.categoryName } } });
+        // Busca categoria dentro do tenant, ou cria se não existir
+        let category = await prisma.stockCategory.findFirst({
+          where: { name: { equals: item.categoryName }, tenantId },
+        });
         if (!category) {
-          category = await prisma.stockCategory.create({ data: { name: item.categoryName } });
+          category = await prisma.stockCategory.create({
+            data: { name: item.categoryName, tenantId },
+          });
         }
 
         const created = await prisma.stockItem.create({
           data: {
             name:        item.name,
+            tenantId,
             description: item.description ?? null,
             categoryId:  category.id,
             type:        item.type,

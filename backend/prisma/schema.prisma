@@ -7,15 +7,60 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  password  String
-  name      String
-  role      String   @default("USER")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+enum Role {
+  ADMIN
+  PRESTADOR
+  CLIENTE
+}
 
+model Tenant {
+  id         String    @id @default(cuid())
+  name       String
+  tradeName  String?
+  document   String?
+  logoUrl    String?
+  phone      String?
+  whatsapp   String?
+  email      String?
+  address    String?
+  isActive   Boolean   @default(true)
+  isApproved Boolean   @default(false)
+  approvedAt DateTime?
+  approvedBy String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  users           User[]
+  clients         Client[]
+  projects        Project[]
+  stockItems      StockItem[]
+  stockCategories StockCategory[]
+  quotes          Quote[]
+  invoices        Invoice[]
+  expenses        Expense[]
+  workOrders      WorkOrder[]
+
+  @@map("tenants")
+}
+
+model User {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  password        String
+  name            String
+  role            Role      @default(PRESTADOR)
+  tenantId        String?
+  clientId        String?   @unique
+  inviteToken     String?   @unique
+  inviteExpiresAt DateTime?
+  isActivated     Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  client Client? @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
   @@map("users")
 }
 
@@ -25,8 +70,11 @@ model Client {
   email      String      @unique
   phone      String
   address    String
+  tenantId   String
   createdAt  DateTime    @default(now())
   updatedAt  DateTime    @updatedAt
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user       User?
   invoices   Invoice[]
   projects   Project[]
   quotes     Quote[]
@@ -38,6 +86,7 @@ model Client {
 model WorkOrder {
   id            String   @id @default(cuid())
   clientId      String
+  tenantId      String
   serviceType   String
   technician    String
   scheduledDate DateTime
@@ -45,6 +94,7 @@ model WorkOrder {
   value         Float
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@index([clientId])
@@ -55,6 +105,7 @@ model Quote {
   id          String          @id @default(cuid())
   quoteNumber String          @unique
   clientId    String
+  tenantId    String
   issueDate   DateTime
   expiryDate  DateTime
   subtotal    Float
@@ -63,6 +114,7 @@ model Quote {
   status      String          @default("RASCUNHO")
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   notes       String?         @db.Text
   invoices    Invoice[]
   projects    Project[]
@@ -78,6 +130,7 @@ model Invoice {
   invoiceNumber String            @unique
   quoteId       String?
   clientId      String
+  tenantId      String
   issueDate     DateTime
   dueDate       DateTime
   subtotal      Float
@@ -87,6 +140,7 @@ model Invoice {
   status        String            @default("RASCUNHO")
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
+  tenant        Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   expenses      Expense[]
   lineItems     InvoiceLineItem[]
   client        Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
@@ -101,17 +155,20 @@ model Project {
   id              String           @id @default(cuid())
   name            String
   clientId        String
+  tenantId        String
   quoteId         String?
   startDate       DateTime
   endDate         DateTime?
   status          String           @default("NAO_INICIADO")
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   budget          Float?
   description     String?
   progress        Int              @default(0)
   projectExpenses ProjectExpense[]
   projectNotes    ProjectNote[]
+  expenses        Expense[]
   client          Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
   quote           Quote?           @relation(fields: [quoteId], references: [id])
   tasks           Task[]
@@ -139,25 +196,36 @@ model Expense {
   amount      Float
   date        DateTime
   invoiceId   String?
+  projectId   String?
+  tenantId    String
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   invoice     Invoice? @relation(fields: [invoiceId], references: [id])
+  project     Project? @relation(fields: [projectId], references: [id])
+  projectExpense ProjectExpense?
 
   @@index([invoiceId])
+  @@index([projectId])
   @@map("expenses")
 }
 
 model ProjectExpense {
-  id          String   @id @default(cuid())
-  projectId   String
-  category    String
-  description String
-  amount      Float
-  date        DateTime
-  receipt     String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id              String   @id @default(cuid())
+  projectId       String
+  category        String
+  description     String
+  costAmount      Float?
+  clientAmount    Float
+  amount          Float
+  visibleToClient Boolean  @default(true)
+  date            DateTime
+  receipt         String?
+  expenseId       String?  @unique
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  expense         Expense? @relation(fields: [expenseId], references: [id], onDelete: SetNull)
 
   @@index([projectId])
   @@map("project_expenses")
@@ -179,18 +247,22 @@ model ProjectNote {
 
 model StockCategory {
   id          String      @id @default(cuid())
-  name        String      @unique
+  name        String
+  tenantId    String
   description String?
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   items       StockItem[]
 
+  @@unique([name, tenantId])
   @@map("stock_categories")
 }
 
 model StockItem {
   id               String            @id @default(cuid())
   name             String
+  tenantId         String
   description      String?
   categoryId       String
   type             String
@@ -205,6 +277,7 @@ model StockItem {
   isActive         Boolean           @default(true)
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
+  tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   invoiceLineItems InvoiceLineItem[]
   quoteLineItems   QuoteLineItem[]
   category         StockCategory     @relation(fields: [categoryId], references: [id], onDelete: Cascade)

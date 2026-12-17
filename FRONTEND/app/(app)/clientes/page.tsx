@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { clientService, invoiceService, projectService, quoteService } from '@/services/api';
-import type { Client, Invoice, Project, Quote } from '@/types';
+import { clientService, invoiceService, projectService, quoteService, inviteService } from '@/services/api';
+import type { Client, Invoice, InviteData, Project, Quote } from '@/types';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,9 +12,11 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
 import { toast } from '@/hooks/use-toast';
+import { StatCard } from '@/components/ui/stat-card';
 import {
   Users, FileText, Receipt, FolderKanban,
   RefreshCw, Plus, Search, Mail, Phone, MapPin,
+  KeyRound, Copy, MessageCircle, Check, Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -22,39 +24,141 @@ import { cn } from '@/lib/utils';
 
 const safeErrorMessage = (e: unknown) => e instanceof Error ? e.message : 'Erro inesperado.';
 
-// ─── StatCard ─────────────────────────────────────────────────────────────────
+// ─── InviteModal ──────────────────────────────────────────────────────────────
 
-function StatCard({ label, value, icon: Icon }: { label: string; value: string; icon: React.ElementType }) {
+function InviteModal({ client, onClose }: { client: Client | null; onClose: () => void }) {
+  const [invite,  setInvite]  = useState<InviteData | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [copied,  setCopied]  = useState(false);
+
+  // Gera o convite ao abrir
+  useEffect(() => {
+    if (!client) { setInvite(null); return; }
+    setLoading(true);
+    setCopied(false);
+    inviteService
+      .generate(client.id)
+      .then((data: InviteData) => setInvite(data))
+      .catch((err: Error) =>
+        toast({ title: 'Erro ao gerar convite', description: err.message, variant: 'destructive' }),
+      )
+      .finally(() => setLoading(false));
+  }, [client]);
+
+  const copyLink = async () => {
+    if (!invite?.inviteUrl) return;
+    await navigator.clipboard.writeText(invite.inviteUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2500);
+    toast({ title: 'Link copiado!', variant: 'success' });
+  };
+
+  const openWhatsApp = () => {
+    if (!invite?.whatsappMessage) return;
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(invite.whatsappMessage)}`,
+      '_blank',
+    );
+  };
+
   return (
-    <Card>
-      <CardContent className="p-5">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{label}</p>
-            <p className="mt-1 text-2xl font-bold">{value}</p>
+    <Dialog open={!!client} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4" />
+            Criar acesso para {client?.name}
+          </DialogTitle>
+        </DialogHeader>
+
+        {loading && (
+          <div className="flex h-28 items-center justify-center gap-3">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            <span className="text-sm text-muted-foreground">Gerando link de convite...</span>
           </div>
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <Icon className="h-5 w-5" />
+        )}
+
+        {!loading && invite && (
+          <div className="space-y-4 py-2">
+            <p className="text-sm text-muted-foreground">
+              Envie este link para <strong>{client?.name}</strong> acessar o portal e definir sua senha.
+              O link expira em <strong>7 dias</strong>.
+            </p>
+
+            {/* URL de convite */}
+            <div className="space-y-1.5">
+              <Label>Link de acesso</Label>
+              <div className="flex gap-2">
+                <Input
+                  readOnly
+                  value={invite.inviteUrl}
+                  className="bg-muted font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={copyLink}
+                  title="Copiar link"
+                >
+                  {copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
+                </Button>
+              </div>
+            </div>
+
+            {/* Ações */}
+            <div className="flex flex-col gap-2 pt-1">
+              <Button
+                type="button"
+                className="w-full gap-2 bg-green-600 hover:bg-green-700 text-white"
+                onClick={openWhatsApp}
+              >
+                <MessageCircle className="h-4 w-4" />
+                Enviar no WhatsApp
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full gap-2"
+                onClick={copyLink}
+              >
+                {copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
+                {copied ? 'Copiado!' : 'Copiar link'}
+              </Button>
+            </div>
           </div>
-        </div>
-      </CardContent>
-    </Card>
+        )}
+
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>Fechar</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
-// ─── Modal de criação ─────────────────────────────────────────────────────────
+// ─── StatCard ─────────────────────────────────────────────────────────────────
+// Importado de @/components/ui/stat-card — reutilizável em toda a app
 
-function ClientCreateModal({
-  open, onClose, onSaved,
-}: { open: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
+// ─── Modal de criação/edição ──────────────────────────────────────────────────
+
+function ClientCreateModal({ open, client, onClose, onSaved }: {
+  open: boolean; client: Client | null; onClose: () => void; onSaved: () => Promise<void>;
+}) {
   const [form, setForm] = useState({ name: '', email: '', phone: '', address: '' });
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<Partial<typeof form>>({});
 
   // Reset ao abrir
   useEffect(() => {
-    if (open) { setForm({ name: '', email: '', phone: '', address: '' }); setErrors({}); setSaving(false); }
-  }, [open]);
+    if (open) {
+      setForm(client ? {
+        name: client.name, email: client.email, phone: client.phone, address: client.address,
+      } : { name: '', email: '', phone: '', address: '' });
+      setErrors({});
+      setSaving(false);
+    }
+  }, [open, client]);
 
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
@@ -74,15 +178,20 @@ function ClientCreateModal({
     if (Object.keys(errs).length) { setErrors(errs); return; }
     setSaving(true);
     try {
-      await clientService.create({
+      const payload = {
         name: form.name.trim(), email: form.email.trim(),
         phone: form.phone.trim(), address: form.address.trim(),
-      });
+      };
+      if (client) {
+        await clientService.update(client.id, payload);
+      } else {
+        await clientService.create(payload);
+      }
       await onSaved();
       onClose();
-      toast({ title: 'Cliente criado com sucesso!', variant: 'success' });
+      toast({ title: client ? 'Cliente atualizado com sucesso!' : 'Cliente criado com sucesso!', variant: 'success' });
     } catch (err) {
-      toast({ title: 'Erro ao criar cliente', description: safeErrorMessage(err), variant: 'destructive' });
+      toast({ title: client ? 'Erro ao atualizar cliente' : 'Erro ao criar cliente', description: safeErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -92,7 +201,7 @@ function ClientCreateModal({
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Novo cliente</DialogTitle>
+          <DialogTitle>{client ? 'Editar cliente' : 'Novo cliente'}</DialogTitle>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-4 py-2">
           {/* Nome */}
@@ -123,7 +232,7 @@ function ClientCreateModal({
           <DialogFooter className="gap-2 pt-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancelar</Button>
             <Button type="submit" disabled={saving}>
-              {saving ? 'Salvando...' : 'Criar cliente'}
+              {saving ? 'Salvando...' : client ? 'Salvar alterações' : 'Criar cliente'}
             </Button>
           </DialogFooter>
         </form>
@@ -132,11 +241,55 @@ function ClientCreateModal({
   );
 }
 
+// ─── Modal de exclusão ───────────────────────────────────────────────────────
+
+function ClientDeleteModal({ client, onClose, onSaved }: {
+  client: Client | null; onClose: () => void; onSaved: () => Promise<void>;
+}) {
+  const [loading, setLoading] = useState(false);
+
+  const confirm = async () => {
+    if (!client) return;
+    setLoading(true);
+    try {
+      await clientService.delete(client.id);
+      await onSaved();
+      onClose();
+      toast({ title: 'Cliente excluído com sucesso!', variant: 'success' });
+    } catch (err) {
+      toast({ title: 'Erro ao excluir cliente', description: safeErrorMessage(err), variant: 'destructive' });
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <Dialog open={!!client} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Excluir cliente</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground py-2">
+          Deseja excluir permanentemente o cliente <strong>{client?.name}</strong>?
+          Clientes com orçamentos, faturas, projetos ou ordens de serviço vinculados não podem ser excluídos.
+        </p>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose} disabled={loading}>Cancelar</Button>
+          <Button variant="destructive" onClick={() => void confirm()} disabled={loading}>
+            {loading ? 'Excluindo...' : 'Excluir'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ─── Card de cliente ──────────────────────────────────────────────────────────
 
-function ClientCard({ client, info }: {
+function ClientCard({ client, info, onInvite, onEdit, onDelete }: {
   client: Client;
   info: { quotes: number; invoices: number; projects: number };
+  onInvite: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
 }) {
   const initials = client.name.split(' ').slice(0, 2).map((n) => n[0]).join('').toUpperCase();
 
@@ -188,6 +341,25 @@ function ClientCard({ client, info }: {
             <FolderKanban className="h-3 w-3" /> {info.projects} Projeto{info.projects !== 1 ? 's' : ''}
           </span>
         </div>
+
+        {/* Ações */}
+        <div className="mt-4 grid grid-cols-3 gap-2">
+          <Button variant="outline" size="sm" onClick={onEdit} title="Editar cliente">
+            Editar
+          </Button>
+          <Button
+            variant="outline" size="sm"
+            className="text-destructive hover:bg-destructive hover:text-destructive-foreground"
+            onClick={onDelete}
+            title="Excluir cliente"
+          >
+            Excluir
+          </Button>
+          <Button variant="outline" size="sm" onClick={onInvite} title="Criar / renovar acesso do cliente">
+            <KeyRound className="h-3.5 w-3.5" />
+            Acesso
+          </Button>
+        </div>
       </CardContent>
     </Card>
   );
@@ -202,7 +374,10 @@ export default function ClientesPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading,  setLoading]  = useState(true);
   const [query,    setQuery]    = useState('');
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen,   setCreateOpen]   = useState(false);
+  const [inviteClient, setInviteClient] = useState<Client | null>(null);
+  const [editingClient, setEditingClient] = useState<Client | null>(null);
+  const [deletingClient, setDeletingClient] = useState<Client | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -241,7 +416,18 @@ export default function ClientesPage() {
 
   return (
     <>
-      <ClientCreateModal open={createOpen} onClose={() => setCreateOpen(false)} onSaved={load} />
+      <ClientCreateModal
+        open={createOpen || !!editingClient}
+        client={editingClient}
+        onClose={() => { setCreateOpen(false); setEditingClient(null); }}
+        onSaved={load}
+      />
+      <ClientDeleteModal
+        client={deletingClient}
+        onClose={() => setDeletingClient(null)}
+        onSaved={load}
+      />
+      <InviteModal client={inviteClient} onClose={() => setInviteClient(null)} />
 
       <div className="space-y-6">
         {/* Header */}
@@ -310,6 +496,9 @@ export default function ClientesPage() {
                   key={client.id}
                   client={client}
                   info={metricsMap.get(client.id) ?? { quotes: 0, invoices: 0, projects: 0 }}
+                  onInvite={() => setInviteClient(client)}
+                  onEdit={()   => setEditingClient(client)}
+                  onDelete={() => setDeletingClient(client)}
                 />
               ))}
             </div>

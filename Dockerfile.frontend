@@ -12,8 +12,11 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY FRONTEND/ .
 
-# Variável de build: URL do backend acessível pelo browser
-ARG NEXT_PUBLIC_API_URL=http://localhost:3002
+# NEXT_PUBLIC_API_URL vazio → api.ts usa URL relativa (/api).
+# O nginx roteia /api/* para o backend na rede interna Docker.
+# Passe um valor explícito aqui apenas se o frontend precisar de uma URL absoluta
+# (ex.: SSR server-side chamando o backend diretamente sem passar pelo nginx).
+ARG NEXT_PUBLIC_API_URL=
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 
 RUN npm run build

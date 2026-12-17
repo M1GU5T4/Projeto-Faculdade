@@ -1,3 +1,11 @@
+// ─── Role ─────────────────────────────────────────────────────────────────────
+
+export enum Role {
+  Admin     = 'ADMIN',
+  Prestador = 'PRESTADOR',
+  Cliente   = 'CLIENTE',
+}
+
 // ─── Enums ────────────────────────────────────────────────────────────────────
 
 export enum QuoteStatus {
@@ -57,7 +65,50 @@ export interface User {
   id: string;
   name: string;
   email: string;
-  role: string;
+  role: Role;
+  tenantId?: string | null;
+  clientId?: string | null;
+  isApproved?: boolean;
+}
+
+export interface Tenant {
+  name: string;
+  tradeName?: string | null;
+  logoUrl?: string | null;
+  phone?: string | null;
+  whatsapp?: string | null;
+  email?: string | null;
+  address?: string | null;
+}
+
+/** Resposta de GET /api/auth/validate-invite */
+export interface InviteValidation {
+  clientName: string;
+  email: string;
+  tenantName: string;
+  tenantLogoUrl: string | null;
+}
+
+/** Tenant com dados do prestador — usado pelo painel de aprovações do ADMIN */
+export interface TenantApproval {
+  id: string;
+  name: string;
+  tradeName: string | null;
+  email: string | null;
+  phone: string | null;
+  isApproved: boolean;
+  approvedAt: string | null;
+  approvedBy: string | null;
+  createdAt: string;
+  users: Array<{ id: string; name: string; email: string; createdAt: string }>;
+}
+
+/** Resposta de POST /api/clients/:id/generate-invite */
+export interface InviteData {
+  inviteUrl: string;
+  clientName: string;
+  expiresAt: string;
+  whatsappMessage: string;
 }
 
 export interface Client {
@@ -178,6 +229,8 @@ export interface Expense {
   amount: number;
   date: string;
   invoiceId?: string;
+  projectId?: string;
+  project?: { id: string; name: string } | null;
 }
 
 export interface StockCategory {

@@ -1,6 +1,6 @@
 import express from 'express';
 import { z } from 'zod';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, authorizeRoles, requireApproved, AuthRequest } from '../middleware/auth';
 import prisma from '../lib/prisma';
 
 const router = express.Router();
@@ -26,30 +26,20 @@ const invoiceSchema = z.object({
 });
 
 router.use(authenticateToken);
+router.use(authorizeRoles('ADMIN', 'PRESTADOR'));
 
-// Listar todas as faturas
-router.get('/', async (req, res) => {
+router.get('/', async (req: AuthRequest, res) => {
   try {
+    const { tenantId } = req.user!;
     const invoices = await prisma.invoice.findMany({
+      where: tenantId ? { tenantId } : {},
       include: {
-        client: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          }
-        },
-        quote: {
-          select: {
-            id: true,
-            quoteNumber: true,
-          }
-        },
+        client: { select: { id: true, name: true, email: true } },
+        quote: { select: { id: true, quoteNumber: true } },
         lineItems: true,
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
     });
-
     res.json(invoices);
   } catch (error) {
     console.error('Erro ao buscar faturas:', error);
@@ -57,25 +47,13 @@ router.get('/', async (req, res) => {
   }
 });
 
-// Buscar fatura por ID
-router.get('/:id', async (req, res) => {
+router.get('/:id', async (req: AuthRequest, res) => {
   try {
-    const { id } = req.params;
-
-    const invoice = await prisma.invoice.findUnique({
-      where: { id },
-      include: {
-        client: true,
-        quote: true,
-        lineItems: true,
-        expenses: true,
-      }
+    const invoice = await prisma.invoice.findFirst({
+      where: { id: req.params.id, tenantId: req.user!.tenantId! },
+      include: { client: true, quote: true, lineItems: true, expenses: true },
     });
-
-    if (!invoice) {
-      return res.status(404).json({ error: 'Fatura não encontrada' });
-    }
-
+    if (!invoice) return res.status(404).json({ error: 'Fatura não encontrada' });
     res.json(invoice);
   } catch (error) {
     console.error('Erro ao buscar fatura:', error);
@@ -83,42 +61,25 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// Criar nova fatura
-router.post('/', async (req, res) => {
+router.post('/', requireApproved, async (req: AuthRequest, res) => {
   try {
     const data = invoiceSchema.parse(req.body);
+    const tenantId = req.user!.tenantId!;
 
-    // Verificar se o cliente existe
-    const client = await prisma.client.findUnique({
-      where: { id: data.clientId }
-    });
+    const client = await prisma.client.findFirst({ where: { id: data.clientId, tenantId } });
+    if (!client) return res.status(400).json({ error: 'Cliente não encontrado' });
 
-    if (!client) {
-      return res.status(400).json({ error: 'Cliente não encontrado' });
-    }
-
-    // Verificar se o número da fatura já existe
     const existingInvoice = await prisma.invoice.findUnique({
-      where: { invoiceNumber: data.invoiceNumber }
+      where: { invoiceNumber: data.invoiceNumber },
     });
+    if (existingInvoice) return res.status(400).json({ error: 'Número da fatura já existe' });
 
-    if (existingInvoice) {
-      return res.status(400).json({ error: 'Número da fatura já existe' });
-    }
-
-    // Se há quoteId, verificar se existe
     if (data.quoteId) {
-      const quote = await prisma.quote.findUnique({
-        where: { id: data.quoteId }
-      });
-
-      if (!quote) {
-        return res.status(400).json({ error: 'Orçamento não encontrado' });
-      }
+      const quote = await prisma.quote.findFirst({ where: { id: data.quoteId, tenantId } });
+      if (!quote) return res.status(400).json({ error: 'Orçamento não encontrado' });
     }
 
-    // Calcular totais
-    const subtotal = data.lineItems.reduce((sum, item) => sum + (item.quantity * item.unitPrice), 0);
+    const subtotal = data.lineItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
     const tax = data.tax || 0;
     const total = subtotal + tax;
 
@@ -126,6 +87,7 @@ router.post('/', async (req, res) => {
       data: {
         invoiceNumber: data.invoiceNumber,
         clientId: data.clientId,
+        tenantId,
         quoteId: data.quoteId,
         issueDate: new Date(data.issueDate),
         dueDate: new Date(data.dueDate),
@@ -135,20 +97,16 @@ router.post('/', async (req, res) => {
         amountPaid: data.amountPaid || 0,
         status: data.status || 'RASCUNHO',
         lineItems: {
-          create: data.lineItems.map(item => ({
+          create: data.lineItems.map((item) => ({
             stockItemId: item.stockItemId || null,
             description: item.description,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
             total: item.quantity * item.unitPrice,
-          }))
-        }
+          })),
+        },
       },
-      include: {
-        client: true,
-        quote: true,
-        lineItems: true,
-      }
+      include: { client: true, quote: true, lineItems: true },
     });
 
     res.status(201).json(invoice);
@@ -161,22 +119,16 @@ router.post('/', async (req, res) => {
   }
 });
 
-// Atualizar fatura
-router.put('/:id', async (req, res) => {
+router.put('/:id', requireApproved, async (req: AuthRequest, res) => {
   try {
     const { id } = req.params;
     const data = invoiceSchema.parse(req.body);
+    const tenantId = req.user!.tenantId!;
 
-    const existingInvoice = await prisma.invoice.findUnique({
-      where: { id }
-    });
+    const existing = await prisma.invoice.findFirst({ where: { id, tenantId } });
+    if (!existing) return res.status(404).json({ error: 'Fatura não encontrada' });
 
-    if (!existingInvoice) {
-      return res.status(404).json({ error: 'Fatura não encontrada' });
-    }
-
-    // Calcular totais
-    const subtotal = data.lineItems.reduce((sum, item) => sum + (item.quantity * item.unitPrice), 0);
+    const subtotal = data.lineItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
     const tax = data.tax || 0;
     const total = subtotal + tax;
 
@@ -191,24 +143,20 @@ router.put('/:id', async (req, res) => {
         subtotal,
         tax,
         total,
-        amountPaid: data.amountPaid || existingInvoice.amountPaid,
-        status: data.status || existingInvoice.status,
+        amountPaid: data.amountPaid ?? existing.amountPaid,
+        status: data.status || existing.status,
         lineItems: {
           deleteMany: {},
-          create: data.lineItems.map(item => ({
+          create: data.lineItems.map((item) => ({
             stockItemId: item.stockItemId || null,
             description: item.description,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
             total: item.quantity * item.unitPrice,
-          }))
-        }
+          })),
+        },
       },
-      include: {
-        client: true,
-        quote: true,
-        lineItems: true,
-      }
+      include: { client: true, quote: true, lineItems: true },
     });
 
     res.json(invoice);
@@ -221,33 +169,23 @@ router.put('/:id', async (req, res) => {
   }
 });
 
-// Marcar fatura como paga
-router.patch('/:id/pay', async (req, res) => {
+router.patch('/:id/pay', requireApproved, async (req: AuthRequest, res) => {
   try {
     const { id } = req.params;
     const { amountPaid } = req.body;
 
-    const existingInvoice = await prisma.invoice.findUnique({
-      where: { id }
+    const existing = await prisma.invoice.findFirst({
+      where: { id, tenantId: req.user!.tenantId! },
     });
+    if (!existing) return res.status(404).json({ error: 'Fatura não encontrada' });
 
-    if (!existingInvoice) {
-      return res.status(404).json({ error: 'Fatura não encontrada' });
-    }
-
-    const newAmountPaid = (existingInvoice.amountPaid || 0) + (amountPaid || existingInvoice.total);
-    const status = newAmountPaid >= existingInvoice.total ? 'PAGO' : 'PENDENTE';
+    const newAmountPaid = (existing.amountPaid || 0) + (amountPaid || existing.total);
+    const status = newAmountPaid >= existing.total ? 'PAGO' : 'PENDENTE';
 
     const invoice = await prisma.invoice.update({
       where: { id },
-      data: {
-        amountPaid: newAmountPaid,
-        status
-      },
-      include: {
-        client: true,
-        lineItems: true,
-      }
+      data: { amountPaid: newAmountPaid, status },
+      include: { client: true, lineItems: true },
     });
 
     res.json(invoice);
@@ -257,22 +195,20 @@ router.patch('/:id/pay', async (req, res) => {
   }
 });
 
-// Deletar fatura
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireApproved, async (req: AuthRequest, res) => {
   try {
     const { id } = req.params;
 
-    const existingInvoice = await prisma.invoice.findUnique({
-      where: { id }
+    const existing = await prisma.invoice.findFirst({
+      where: { id, tenantId: req.user!.tenantId! },
     });
+    if (!existing) return res.status(404).json({ error: 'Fatura não encontrada' });
 
-    if (!existingInvoice) {
-      return res.status(404).json({ error: 'Fatura não encontrada' });
-    }
-
-    await prisma.invoice.delete({
-      where: { id }
-    });
+    await prisma.$transaction([
+      // Despesas vinculadas passam a ficar avulsas (FK sem cascade)
+      prisma.expense.updateMany({ where: { invoiceId: id }, data: { invoiceId: null } }),
+      prisma.invoice.delete({ where: { id } }),
+    ]);
 
     res.json({ message: 'Fatura deletada com sucesso' });
   } catch (error) {

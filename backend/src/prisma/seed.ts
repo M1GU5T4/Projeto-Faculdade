@@ -6,6 +6,18 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('🌱 Iniciando seed do banco de dados...');
 
+  const tenant = await prisma.tenant.findFirst({
+    where: { name: { in: ['Prestador Demo', 'Prestador Legado'] } },
+  }) ?? await prisma.tenant.create({
+    data: {
+      name: 'Prestador Demo',
+      tradeName: 'ERP Demo',
+      email: 'contato@prestador-demo.com',
+      whatsapp: '5511999999999',
+      isActive: true,
+    },
+  });
+
   // Criar usuário admin apenas se não existir e se as variáveis de ambiente estiverem definidas
   const adminEmail = process.env.ADMIN_EMAIL;
   const adminPassword = process.env.ADMIN_PASSWORD;
@@ -40,6 +52,7 @@ async function main() {
         email: 'contato@techsolutions.com',
         phone: '(11) 98765-4321',
         address: 'Av. Paulista, 1000, São Paulo - SP',
+        tenantId: tenant.id,
       },
     }),
     prisma.client.upsert({
@@ -50,6 +63,7 @@ async function main() {
         email: 'financeiro@inova.com',
         phone: '(21) 91234-5678',
         address: 'Rua das Inovações, 200, Rio de Janeiro - RJ',
+        tenantId: tenant.id,
       },
     }),
     prisma.client.upsert({
@@ -60,6 +74,7 @@ async function main() {
         email: 'obras@construbem.com.br',
         phone: '(31) 95555-1234',
         address: 'Alameda dos Construtores, 50, Belo Horizonte - MG',
+        tenantId: tenant.id,
       },
     }),
   ]);
@@ -71,6 +86,7 @@ async function main() {
     prisma.workOrder.create({
       data: {
         clientId: clients[0].id,
+        tenantId: tenant.id,
         serviceType: 'Desenvolvimento de Website',
         technician: 'Carlos Pereira',
         scheduledDate: new Date('2024-12-01'),
@@ -81,6 +97,7 @@ async function main() {
     prisma.workOrder.create({
       data: {
         clientId: clients[1].id,
+        tenantId: tenant.id,
         serviceType: 'Consultoria de SEO',
         technician: 'Mariana Lima',
         scheduledDate: new Date('2024-12-15'),
@@ -91,6 +108,7 @@ async function main() {
     prisma.workOrder.create({
       data: {
         clientId: clients[2].id,
+        tenantId: tenant.id,
         serviceType: 'Instalação de Rede',
         technician: 'João Santos',
         scheduledDate: new Date('2024-12-20'),
@@ -108,6 +126,7 @@ async function main() {
       data: {
         quoteNumber: 'ORC-2024-001',
         clientId: clients[0].id,
+        tenantId: tenant.id,
         issueDate: new Date('2024-11-01'),
         expiryDate: new Date('2024-11-15'),
         subtotal: 5000,
@@ -130,6 +149,7 @@ async function main() {
       data: {
         quoteNumber: 'ORC-2024-002',
         clientId: clients[1].id,
+        tenantId: tenant.id,
         issueDate: new Date('2024-11-05'),
         expiryDate: new Date('2024-11-20'),
         subtotal: 1500,
@@ -158,6 +178,7 @@ async function main() {
       data: {
         invoiceNumber: 'FAT-2024-001',
         clientId: clients[0].id,
+        tenantId: tenant.id,
         quoteId: quotes[0].id,
         issueDate: new Date('2024-11-16'),
         dueDate: new Date('2024-11-30'),
@@ -182,6 +203,7 @@ async function main() {
       data: {
         invoiceNumber: 'FAT-2024-002',
         clientId: clients[2].id,
+        tenantId: tenant.id,
         issueDate: new Date('2024-11-20'),
         dueDate: new Date('2024-12-05'),
         subtotal: 2300,
@@ -217,6 +239,7 @@ async function main() {
       data: {
         name: 'Website Institucional Tech Solutions',
         clientId: clients[0].id,
+        tenantId: tenant.id,
         startDate: new Date('2024-11-17'),
         status: 'EM_ANDAMENTO',
         tasks: {
@@ -233,6 +256,7 @@ async function main() {
       data: {
         name: 'Campanha de Marketing Digital Inova Corp',
         clientId: clients[1].id,
+        tenantId: tenant.id,
         startDate: new Date('2024-12-01'),
         status: 'NAO_INICIADO',
       },
@@ -247,6 +271,7 @@ async function main() {
       data: {
         category: 'Software',
         description: 'Assinatura Figma Pro',
+        tenantId: tenant.id,
         amount: 80,
         date: new Date('2024-11-05'),
       },
@@ -255,6 +280,7 @@ async function main() {
       data: {
         category: 'Hospedagem',
         description: 'Servidor AWS - Novembro',
+        tenantId: tenant.id,
         amount: 250,
         date: new Date('2024-11-01'),
       },
@@ -263,6 +289,7 @@ async function main() {
       data: {
         category: 'Marketing',
         description: 'Google Ads - Campanha Q4',
+        tenantId: tenant.id,
         amount: 400,
         date: new Date('2024-11-15'),
       },
@@ -282,6 +309,7 @@ async function main() {
       create: {
         name: 'Eletrônicos',
         description: 'Componentes e equipamentos eletrônicos',
+        tenantId: tenant.id,
       },
     }),
     prisma.stockCategory.upsert({
@@ -290,6 +318,7 @@ async function main() {
       create: {
         name: 'Ferramentas',
         description: 'Ferramentas e equipamentos de trabalho',
+        tenantId: tenant.id,
       },
     }),
     prisma.stockCategory.upsert({
@@ -298,6 +327,7 @@ async function main() {
       create: {
         name: 'Materiais de Escritório',
         description: 'Suprimentos e materiais de escritório',
+        tenantId: tenant.id,
       },
     }),
   ]);
@@ -309,6 +339,7 @@ async function main() {
     prisma.stockItem.create({
       data: {
         name: 'Cabo HDMI 2m',
+        tenantId: tenant.id,
         description: 'Cabo HDMI 2.0 de 2 metros',
         categoryId: categories[0].id,
         type: 'PRODUTO',
@@ -322,6 +353,7 @@ async function main() {
     prisma.stockItem.create({
       data: {
         name: 'Chave de Fenda Phillips',
+        tenantId: tenant.id,
         description: 'Chave de fenda Phillips tamanho médio',
         categoryId: categories[1].id,
         type: 'FERRAMENTA',
@@ -335,6 +367,7 @@ async function main() {
     prisma.stockItem.create({
       data: {
         name: 'Papel A4 500 folhas',
+        tenantId: tenant.id,
         description: 'Resma de papel A4 branco 75g',
         categoryId: categories[2].id,
         type: 'MATERIAL',
@@ -348,6 +381,7 @@ async function main() {
     prisma.stockItem.create({
       data: {
         name: 'Switch 8 portas',
+        tenantId: tenant.id,
         description: 'Switch Gigabit 8 portas',
         categoryId: categories[0].id,
         type: 'EQUIPAMENTO',
